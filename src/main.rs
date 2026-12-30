@@ -1,3 +1,4 @@
+mod analysis;
 mod filter;
 mod policy;
 mod proxy;
@@ -21,6 +22,13 @@ struct Cli {
 enum Command {
     /// Start a loopback proxy. Stop and flush with Ctrl-C.
     Record(Record),
+    /// Analyze local evidence without contacting the observed services.
+    Audit {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        rules: Option<PathBuf>,
+    },
     /// Print newest records first, one JSON object per line.
     List {
         #[arg(long)]
@@ -57,6 +65,14 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let db = Store::open(&cli.db, matches!(cli.command, Command::Record(_)))?;
     match cli.command {
+        Command::Audit { session, rules } => println!(
+            "{}",
+            serde_json::to_string_pretty(&analysis::report(
+                &db,
+                session.as_deref(),
+                rules.as_deref()
+            )?)?
+        ),
         Command::Record(cfg) => proxy::run(db, cfg)?,
         Command::List {
             session,
@@ -73,7 +89,10 @@ fn main() -> Result<()> {
                         return Ok(());
                     }
                     printed += 1;
-                    println!("{}", serde_json::to_string(&r)?);
+                    let mut doc = serde_json::to_value(&r)?;
+                    doc["findings"] =
+                        serde_json::Value::Array(analysis::findings(&r, &analysis::BUILTIN));
+                    println!("{}", doc);
                     Ok(())
                 },
             )?

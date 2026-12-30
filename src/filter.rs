@@ -41,7 +41,8 @@ impl Filter {
                             .ok_or_else(|| anyhow::anyhow!("too large"))?,
                     )
                 }
-                "method" | "host" | "path" | "coverage" | "protocol" | "session" | "text" => {
+                "method" | "host" | "path" | "coverage" | "protocol" | "privacy.category"
+                | "session" | "text" => {
                     ensure!(
                         matches!(op, "==" | "!=" | "endswith" | "contains"),
                         "expected string comparison"
@@ -79,6 +80,14 @@ impl Filter {
             } else {
                 let text;
                 let v = match c.field.as_str() {
+                    "privacy.category" => {
+                        text = crate::analysis::findings(r, &crate::analysis::BUILTIN)
+                            .iter()
+                            .filter_map(|x| x["category"].as_str())
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        &text
+                    }
                     "method" => &r.method,
                     "host" => &r.host,
                     "path" => &r.path,

@@ -1,0 +1,45 @@
+[
+  {
+    "label": "Sift fingerprint beacon",
+    "category": "fingerprinting",
+    "host": "s-cdn.anthropic.com",
+    "prefix": "/images/",
+    "suffix": ".gif",
+    "method": "GET",
+    "fields": [
+      "cf",
+      "fvch",
+      "fad",
+      "fmf",
+      "uu"
+    ],
+    "minimum": 2
+  },
+  {
+    "label": "Possible Sift SDK",
+    "category": "sdk",
+    "host": "s-cdn.anthropic.com",
+    "prefix": "/",
+    "suffix": ".js",
+    "method": "GET"
+  },
+  {
+    "label": "Datadog RUM route",
+    "category": "telemetry",
+    "host": "claude.ai",
+    "prefix": "/api/v2/rum",
+    "method": "POST"
+  },
+  {
+    "label": "Possible Segment delivery",
+    "category": "sdk",
+    "host": "a-cdn.anthropic.com",
+    "prefix": "/"
+  },
+  {
+    "label": "Possible Statsig evaluation",
+    "category": "configuration",
+    "host": "api.anthropic.com",
+    "prefix": "/api/eval"
+  }
+]

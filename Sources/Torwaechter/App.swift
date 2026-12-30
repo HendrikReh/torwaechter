@@ -58,7 +58,7 @@ struct Dashboard: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { model.error="";Task { await model.reload() } }
                     Menu {
-                        ForEach(["response.status >= 400","method == POST","duration > 500ms","coverage == tunnel"],id:\.self) { q in
+                        ForEach(["privacy.category == fingerprinting","response.status >= 400","method == POST","duration > 500ms","coverage == tunnel"],id:\.self) { q in
                             Button(q) { model.filter=q }
                         }
                         Button("Save filter") { model.save() }
