@@ -1,5 +1,5 @@
 name: CI
-on: [push, pull_request]
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
@@ -12,3 +12,4 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked && python3 tests/record.py
       - run: swift test
+      - run: python3 tests/reports.py

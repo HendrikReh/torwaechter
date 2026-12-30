@@ -49,3 +49,13 @@ The explicit proxy operates independently. The monitor does not redirect an appl
 Run `torwaechter --db PATH audit --session SESSION_ID` for JSON evidence and coverage counts. Findings appear in the inspector and match `privacy.category == fingerprinting`. The built-in rules in [rules.json](src/rules.json) also serve as the format for extra local `--rules` files. Rules match exact hosts, methods, route prefixes, optional suffixes and field counts. A route is evidence of a request, not proof of vendor identity, intent, or delivery. The report retains up to 1,000 findings with an omitted count.
 
 The [published Claude Desktop investigation](https://unbiasedbob.com/anthropic-fingerprinting/) supplies the baseline field names. Tests generate fictional values for all 78 fields and one new field. They do not contact any vendor. For an optional live comparison, initiate a separate session in a client you control, stop it, then run `python3 scripts/validate-session.py SESSION_ID --version APP_VERSION --db PATH`. Record the proxy configuration and client build alongside the result. A connection outside the proxy, a failed handshake or an untriggered collector cannot establish absence of collection.
+
+## Comparison and portability
+
+Use `compare FIRST SECOND` with two session IDs. Counts, byte totals and observed query field values are grouped by method, host and path. Stable fields are candidates for review. A repeated value alone cannot establish that it identifies a person. The native inspector's Audit and compare window uses the same commands.
+
+`export --format html --session ID` previews the policy. Add `--out report.html` to create a new file. JSON, JSONL, HAR and CSV are also available. Public exports omit bodies, headers, raw field values and routes by default. Metadata including timestamps, sizes, recognized field names and findings can still be identifying. Review before sharing. Only use `--keep-routes` with reviewed hosts and paths. `import FILE --format har` creates a fresh session. Public formats import metadata only and are lossy. Use only trusted inputs.
+
+For portable full-fidelity local records, use `--format archive` with a separate strong TORWAECHTER_ARCHIVE_KEY environment variable for both export and import. The SQLCipher archive retains private data. Never share it as a public report.
+
+`plugin FILE.wasm --session ID` invokes a Wasm export named analyze on up to 10,000 recent records. Inputs are HTTP status (i32), request and response bytes (i64 each) and parameter count (i32). The i32 result is a numeric score. Modules have no host imports, one 4 MiB memory, a bounded table and execution fuel limits.

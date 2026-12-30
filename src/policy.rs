@@ -31,6 +31,8 @@ pub struct Exchange {
     pub method: String,
     pub host: String,
     pub path: String,
+    #[serde(default)]
+    pub scheme: String,
     pub query: Vec<(String, String)>,
     pub protocol: String,
     pub status: u16,
@@ -99,7 +101,7 @@ impl Policy {
             && (self.profile != Profile::Custom
                 || self.include.iter().any(|x| x.eq_ignore_ascii_case(k)))
     }
-    fn value(&self, k: &str, v: &str) -> String {
+    pub fn value(&self, k: &str, v: &str) -> String {
         if self.allowed(k)
             && !v.contains("-----BEGIN")
             && !v.to_ascii_lowercase().contains("bearer ")
@@ -115,6 +117,7 @@ impl Policy {
             return;
         }
         row.path = uri.path().to_owned();
+        row.scheme = uri.scheme_str().unwrap_or_default().into();
         row.query = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
             .map(|(k, v)| (k.to_string(), self.value(&k, &v)))
             .collect();

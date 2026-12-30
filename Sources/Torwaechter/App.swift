@@ -10,6 +10,7 @@ import SwiftUI
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in monitor.stop(); model.shutdown() }
         }.defaultSize(width:1250,height:760)
         Window("Connection monitor",id:"monitor") { MonitoringView(monitor:monitor) }
+        Window("Audit and compare",id:"reports") { Reports(model:model) }
         Window("Exchange",id:"detail") { Details(model:model).frame(minWidth:480,minHeight:420) }
         MenuBarExtra("Torwächter",systemImage:model.running ? "record.circle.fill":"shield") {
             Button("Connection monitor…") { openWindow(id:"monitor") }
@@ -97,6 +98,7 @@ struct Dashboard: View {
             Button(model.paused ? "Resume display":"Pause display",systemImage:model.paused ? "play":"pause") {
                 model.paused.toggle()
             }
+            Button("Audit and compare",systemImage:"chart.bar.doc.horizontal") { openWindow(id:"reports") }
             Button("Detach inspector",systemImage:"macwindow.on.rectangle") { openWindow(id:"detail") }
         }
         .sheet(isPresented:$setup) {

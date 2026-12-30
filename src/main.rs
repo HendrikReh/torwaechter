@@ -1,7 +1,9 @@
 mod analysis;
 mod filter;
+mod plugin;
 mod policy;
 mod proxy;
+mod reports;
 mod store;
 mod stream;
 mod tls;
@@ -22,6 +24,21 @@ struct Cli {
 enum Command {
     /// Start a loopback proxy. Stop and flush with Ctrl-C.
     Record(Record),
+    Compare {
+        first: String,
+        second: String,
+    },
+    Export(reports::Export),
+    Import {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        format: reports::Format,
+    },
+    Plugin {
+        module: PathBuf,
+        #[arg(long)]
+        session: String,
+    },
     /// Analyze local evidence without contacting the observed services.
     Audit {
         #[arg(long)]
@@ -39,7 +56,9 @@ enum Command {
         filter: String,
     },
     /// Permanently remove a recording session.
-    Delete { session: String },
+    Delete {
+        session: String,
+    },
 }
 #[derive(Args)]
 pub struct Record {
@@ -63,8 +82,20 @@ pub struct Record {
 }
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let db = Store::open(&cli.db, matches!(cli.command, Command::Record(_)))?;
+    let mut db = Store::open(
+        &cli.db,
+        matches!(cli.command, Command::Record(_) | Command::Import { .. }),
+    )?;
     match cli.command {
+        Command::Compare { first, second } => println!(
+            "{}",
+            serde_json::to_string_pretty(&reports::compare(&db, &first, &second)?)?
+        ),
+        Command::Export(opts) => reports::export(&db, opts)?,
+        Command::Import { path, format } => {
+            println!("{}", reports::import(&mut db, &path, format)?)
+        }
+        Command::Plugin { module, session } => plugin::run(&db, &module, &session)?,
         Command::Audit { session, rules } => println!(
             "{}",
             serde_json::to_string_pretty(&analysis::report(

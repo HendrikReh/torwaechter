@@ -56,7 +56,16 @@ impl Store {
             bail!("recording database does not exist")
         }
         let key = passphrase(path)?;
-        if !path.exists() {
+        Self::keyed(path, &key, !path.exists())
+    }
+    pub fn batch(&mut self, operation: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        operation(self)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn keyed(path: &Path, key: &str, new: bool) -> Result<Self> {
+        if new {
             use std::os::unix::fs::OpenOptionsExt;
             std::fs::OpenOptions::new()
                 .write(true)
@@ -65,7 +74,7 @@ impl Store {
                 .open(path)?;
         }
         let db = Connection::open(path)?;
-        db.pragma_update(None, "key", key.as_str())?;
+        db.pragma_update(None, "key", key)?;
         let version: String = db
             .query_row("PRAGMA cipher_version", [], |row| row.get(0))
             .context("SQLCipher is required")?;
