@@ -33,3 +33,7 @@ The first command of a recording session prints its port and session ID as JSON.
 * Test fixtures run on loopback with temporary keys. They make no macOS trust changes. They cannot establish that a specific installed application used the proxy.
 
 Licensed under Apache-2.0.
+
+## Native inspector
+
+After building the CLI, run `swift run Torwaechter` from the checkout. Use Record to review the profile and destinations before starting. The port shown in the status bar is the proxy for your test client. Pause freezes the view while recording continues. The app reads up to 250 recent matching exchanges, supports saved local filters, and stores sessions under `~/Library/Application Support/Torwaechter`. Saved filter strings are in user preferences, so avoid sensitive values there. Run `swift test` to exercise the Swift data model.
