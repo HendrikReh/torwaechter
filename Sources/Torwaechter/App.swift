@@ -1,15 +1,18 @@
 import SwiftUI
 
 @main struct TorwaechterApp: App {
+    @StateObject private var monitor = Monitor()
     @StateObject private var model = Recorder()
     @Environment(\.openWindow) private var openWindow
     var body: some Scene {
         Window("Torwächter", id:"traffic") {
             Dashboard(model:model)
-                .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.shutdown() }
+                .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in monitor.stop(); model.shutdown() }
         }.defaultSize(width:1250,height:760)
+        Window("Connection monitor",id:"monitor") { MonitoringView(monitor:monitor) }
         Window("Exchange",id:"detail") { Details(model:model).frame(minWidth:480,minHeight:420) }
         MenuBarExtra("Torwächter",systemImage:model.running ? "record.circle.fill":"shield") {
+            Button("Connection monitor…") { openWindow(id:"monitor") }
             Button("Show Traffic") { openWindow(id:"traffic"); NSApp.activate(ignoringOtherApps:true) }
             if model.running { Button("Stop Recording") { model.stop() } }
             Button("Quit") { model.shutdown(); NSApp.terminate(nil) }

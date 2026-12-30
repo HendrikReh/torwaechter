@@ -37,3 +37,9 @@ Licensed under Apache-2.0.
 ## Native inspector
 
 After building the CLI, run `swift run Torwaechter` from the checkout. Use Record to review the profile and destinations before starting. The port shown in the status bar is the proxy for your test client. Pause freezes the view while recording continues. The app reads up to 250 recent matching exchanges, supports saved local filters, and stores sessions under `~/Library/Application Support/Torwaechter`. Saved filter strings are in user preferences, so avoid sensitive values there. Run `swift test` to exercise the Swift data model.
+
+## Optional network extension
+
+The connection monitor requires a provisioned application and provider. Use the menu bar to activate, select each signed app or helper, start, refresh and stop. An update to the selected binary requires a new selection. The scope requires matching signing identifier, build hash and user ID. Missing identity is excluded. Connections continue through macOS unchanged. The monitor holds up to 200 connection starts in memory and shows an overflow count. It has no visibility into payloads or completion. A UDP connection alone cannot establish QUIC use.
+
+The explicit proxy operates independently. The monitor does not redirect an application into it. Extension activation requires Apple provisioning profiles for the host and provider, signing, installation under Applications and user approval.
