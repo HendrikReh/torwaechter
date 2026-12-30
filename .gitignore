@@ -4,3 +4,13 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+/target/
+/.build/
+.DS_Store
+*.db-*
+*.pem
+*.key
+*.xcuserstate
+xcuserdata/
+DerivedData/

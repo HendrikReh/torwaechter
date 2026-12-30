@@ -1,0 +1,461 @@
+use crate::{
+    Record,
+    policy::{Exchange, LIMIT, Policy, Profile, Side},
+    store::{Store, now},
+    tls,
+};
+use anyhow::{Result, ensure};
+use http_body_util::{BodyExt, Empty, combinators::BoxBody};
+use hyper::{
+    HeaderMap, Method, Request, Response, Uri,
+    body::{Body, Bytes, Frame, Incoming, SizeHint},
+    http::uri::Authority,
+    service::service_fn,
+};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::{TokioExecutor, TokioIo},
+    server::conn::auto::Builder,
+};
+use std::{
+    convert::Infallible,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, SyncSender},
+    },
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+use tokio_rustls::TlsAcceptor;
+
+type Wire = BoxBody<Bytes, hyper::Error>;
+type Reply = Result<Response<Wire>, Infallible>;
+#[derive(Clone)]
+struct Proxy {
+    client: Client<HttpsConnector<HttpConnector>, Wire>,
+    session: String,
+    policy: Arc<Policy>,
+    targets: Vec<String>,
+    tls: Option<TlsAcceptor>,
+    tx: SyncSender<Exchange>,
+    loss: Arc<AtomicU64>,
+    port: u16,
+}
+struct Pending {
+    row: Mutex<Exchange>,
+    start: Instant,
+    tx: SyncSender<Exchange>,
+    loss: Arc<AtomicU64>,
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let row = self.row.get_mut().unwrap_or_else(|e| e.into_inner());
+        row.duration_ms = self.start.elapsed().as_millis() as u64;
+        if self.tx.try_send(std::mem::take(row)).is_err() {
+            self.loss.fetch_add(1, Ordering::Relaxed);
+            eprintln!("recording queue unavailable: exchange lost");
+        }
+    }
+}
+
+// Observe frames as Hyper pulls them. Never wait for a whole body before forwarding it.
+struct Tap {
+    body: Incoming,
+    pending: Arc<Pending>,
+    policy: Arc<Policy>,
+    reply: bool,
+    kind: String,
+    encoding: String,
+    buf: Vec<u8>,
+    bytes: u64,
+    done: bool,
+}
+impl Body for Tap {
+    type Data = Bytes;
+    type Error = hyper::Error;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        let frame = Pin::new(&mut self.body).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(f))) = &frame
+            && let Some(data) = f.data_ref()
+        {
+            self.bytes += data.len() as u64;
+            if self.policy.profile != Profile::Metadata && self.bytes <= LIMIT as u64 {
+                self.buf.extend_from_slice(data)
+            }
+        }
+        self.done = matches!(frame, Poll::Ready(None)) || self.body.is_end_stream();
+        frame
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+impl Drop for Tap {
+    fn drop(&mut self) {
+        let mut r = self.pending.row.lock().unwrap();
+        let side = if self.reply {
+            &mut r.response
+        } else {
+            &mut r.request
+        };
+        side.bytes = self.bytes;
+        self.policy
+            .finish(side, &self.buf, &self.kind, &self.encoding, self.done);
+    }
+}
+fn reply(status: u16) -> Response<Wire> {
+    Response::builder()
+        .status(status)
+        .body(Empty::<Bytes>::new().map_err(|e| match e {}).boxed())
+        .unwrap()
+}
+fn strip(h: &mut HeaderMap) {
+    let named: Vec<_> = h
+        .get_all("connection")
+        .iter()
+        .filter_map(|s| s.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|s| s.trim().to_owned())
+        .collect();
+    for k in named {
+        h.remove(k);
+    }
+    for k in [
+        "proxy-authorization",
+        "proxy-authenticate",
+        "proxy-connection",
+        "keep-alive",
+        "connection",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        h.remove(k);
+    }
+}
+impl Proxy {
+    fn pending(&self, req: &Request<Incoming>, host: String) -> Arc<Pending> {
+        let row = Exchange {
+            session: self.session.clone(),
+            time: now(),
+            host,
+            method: req.method().to_string(),
+            protocol: format!("{:?}", req.version()),
+            coverage: "interrupted".into(),
+            ..Default::default()
+        };
+        Arc::new(Pending {
+            row: Mutex::new(row),
+            start: Instant::now(),
+            tx: self.tx.clone(),
+            loss: self.loss.clone(),
+        })
+    }
+    fn tap(&self, p: Arc<Pending>, reply: bool, h: &HeaderMap, body: Incoming) -> Wire {
+        let read = |k: &str| {
+            h.get(k)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        };
+        let side = Side {
+            headers: self.policy.headers(h),
+            ..Default::default()
+        };
+        {
+            let mut r = p.row.lock().unwrap();
+            if reply {
+                r.response = side
+            } else {
+                r.request = side
+            }
+        }
+        Tap {
+            done: body.is_end_stream(),
+            body,
+            pending: p,
+            policy: self.policy.clone(),
+            reply,
+            kind: read("content-type"),
+            encoding: read("content-encoding"),
+            buf: vec![],
+            bytes: 0,
+        }
+        .boxed()
+    }
+    async fn forward(self, mut req: Request<Incoming>, tunnel: Option<Authority>) -> Reply {
+        if req.method() == Method::CONNECT {
+            return Ok(reply(405));
+        }
+        if let Some(authority) = tunnel {
+            let path = req
+                .uri()
+                .path_and_query()
+                .cloned()
+                .unwrap_or_else(|| "/".parse().unwrap());
+            let Ok(uri) = Uri::builder()
+                .scheme("https")
+                .authority(authority)
+                .path_and_query(path)
+                .build()
+            else {
+                return Ok(reply(400));
+            };
+            *req.uri_mut() = uri;
+        } else if req.uri().scheme_str() != Some("http") {
+            return Ok(reply(400));
+        }
+        let Some(a) = req.uri().authority().cloned() else {
+            return Ok(reply(400));
+        };
+        if a.as_str().contains('@') || a.port_u16() == Some(self.port) {
+            return Ok(reply(400));
+        }
+        let p = self.pending(&req, a.to_string());
+        self.policy.target(req.uri(), &mut p.row.lock().unwrap());
+        let ws = req
+            .headers()
+            .get("upgrade")
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+        let downstream = ws.then(|| hyper::upgrade::on(&mut req));
+        let (mut parts, body) = req.into_parts();
+        strip(&mut parts.headers);
+        if ws {
+            parts
+                .headers
+                .insert("connection", "Upgrade".parse().unwrap());
+            parts
+                .headers
+                .insert("upgrade", "websocket".parse().unwrap());
+        }
+        parts.headers.remove("host");
+        let body = self.tap(p.clone(), false, &parts.headers, body);
+        let res = timeout(
+            Duration::from_secs(60),
+            self.client.request(Request::from_parts(parts, body)),
+        )
+        .await;
+        match res {
+            Ok(Ok(mut response)) => {
+                if response.status() == 101
+                    && let Some(downstream) = downstream
+                {
+                    let upstream = hyper::upgrade::on(&mut response);
+                    p.row.lock().unwrap().status = 101;
+                    p.row.lock().unwrap().coverage = "websocket".into();
+                    tokio::spawn(async move {
+                        let Ok((client, server)) = tokio::try_join!(downstream, upstream) else {
+                            return;
+                        };
+                        let (cr, cw) = tokio::io::split(TokioIo::new(client));
+                        let (sr, sw) = tokio::io::split(TokioIo::new(server));
+                        let observe = |sent: bool, opcode: u8, size: u64| {
+                            let mut r = p.row.lock().unwrap();
+                            let side = if sent {
+                                &mut r.request
+                            } else {
+                                &mut r.response
+                            };
+                            side.bytes += size;
+                            if self.policy.profile != Profile::Metadata
+                                && let Some(frames) = side
+                                    .body
+                                    .get_or_insert_with(|| serde_json::json!([]))
+                                    .as_array_mut()
+                            {
+                                if frames.len() < 4096 {
+                                    frames.push(serde_json::json!({"opcode":opcode,"bytes":size}))
+                                } else {
+                                    side.state = "message-limit".into()
+                                }
+                            }
+                        };
+                        if tokio::try_join!(
+                            crate::stream::relay(cr, sw, |op, n| observe(true, op, n)),
+                            crate::stream::relay(sr, cw, |op, n| observe(false, op, n))
+                        )
+                        .is_err()
+                        {
+                            p.row.lock().unwrap().coverage = "websocket-interrupted".into();
+                        }
+                    });
+                    return Ok(response.map(|body| body.boxed()));
+                }
+                let (mut parts, body) = response.into_parts();
+                {
+                    let mut r = p.row.lock().unwrap();
+                    r.status = parts.status.as_u16();
+                    r.coverage = if self.policy.profile == Profile::Metadata {
+                        "metadata"
+                    } else {
+                        "inspected"
+                    }
+                    .into();
+                }
+                strip(&mut parts.headers);
+                let body = self.tap(p, true, &parts.headers, body);
+                Ok(Response::from_parts(parts, body))
+            }
+            failure => {
+                let timed = failure.is_err();
+                p.row.lock().unwrap().coverage =
+                    if timed { "timeout" } else { "upstream-error" }.into();
+                Ok(reply(if timed { 504 } else { 502 }))
+            }
+        }
+    }
+    async fn route(self, mut req: Request<Incoming>) -> Reply {
+        if req.method() != Method::CONNECT {
+            return self.forward(req, None).await;
+        }
+        let Some(a) = req.uri().authority().cloned() else {
+            return Ok(reply(400));
+        };
+        if a.as_str().contains('@') || a.port_u16().is_none() || a.port_u16() == Some(self.port) {
+            return Ok(reply(400));
+        }
+        let p = self.pending(&req, a.to_string());
+        let inspect = self
+            .targets
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(a.host()));
+        let mut upstream = None;
+        if !inspect {
+            let Ok(Ok(stream)) =
+                timeout(Duration::from_secs(15), TcpStream::connect(a.as_str())).await
+            else {
+                p.row.lock().unwrap().coverage = "connect-error".into();
+                return Ok(reply(502));
+            };
+            upstream = Some(stream);
+        }
+        let upgrade = hyper::upgrade::on(&mut req);
+        tokio::spawn(async move {
+            let Ok(stream) = upgrade.await else { return };
+            let mut io = TokioIo::new(stream);
+            if let Some(mut out) = upstream {
+                let counts = tokio::io::copy_bidirectional(&mut io, &mut out).await;
+                let mut r = p.row.lock().unwrap();
+                if let Ok((up, down)) = counts {
+                    r.coverage = "tunnel".into();
+                    r.request.bytes = up;
+                    r.response.bytes = down
+                } else {
+                    r.coverage = "tunnel-error".into()
+                }
+                return;
+            }
+            let Some(tls) = self.tls.clone() else { return };
+            let Ok(Ok(stream)) = timeout(Duration::from_secs(15), tls.accept(io)).await else {
+                p.row.lock().unwrap().coverage = "tls-handshake-failed".into();
+                return;
+            };
+            p.row.lock().unwrap().coverage = "tls-established".into();
+            drop(p);
+            let svc = service_fn(move |req| self.clone().forward(req, Some(a.clone())));
+            if Builder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), svc)
+                .await
+                .is_err()
+            {
+                eprintln!("inspected connection ended with protocol error")
+            }
+        });
+        Ok(reply(200))
+    }
+}
+fn connector(root: Option<std::path::PathBuf>) -> Result<HttpsConnector<HttpConnector>> {
+    use tokio_rustls::rustls::{
+        ClientConfig, RootCertStore,
+        crypto::aws_lc_rs,
+        pki_types::{CertificateDer, pem::PemObject},
+    };
+    let provider = aws_lc_rs::default_provider();
+    let builder = HttpsConnectorBuilder::new();
+    let trusted = if let Some(path) = root {
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_file(path)?)?;
+        let config = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        builder.with_tls_config(config)
+    } else {
+        builder.with_provider_and_webpki_roots(provider)?
+    };
+    Ok(trusted
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .build())
+}
+
+pub fn run(mut db: Store, cfg: Record) -> Result<()> {
+    ensure!(
+        cfg.inspect.is_empty() == cfg.ca_out.is_none(),
+        "use --inspect and --ca-out together"
+    );
+    let session = crate::store::random_id()?[..16].to_owned();
+    let tls = cfg
+        .ca_out
+        .as_deref()
+        .map(|path| tls::scoped(&cfg.inspect, path))
+        .transpose()?;
+    let (tx, rx) = mpsc::sync_channel(256);
+    let loss = Arc::new(AtomicU64::new(0));
+    let quota = cfg.quota_mb as i64 * 1_000_000;
+    let days = cfg.days;
+    let writer = std::thread::spawn(move || -> Result<()> {
+        let mut removed = db.trim(days, quota)?;
+        for (i, row) in rx.into_iter().enumerate() {
+            db.add(&row)?;
+            if i % 128 == 127 {
+                removed += db.trim(days, quota)?
+            }
+        }
+        removed += db.trim(days, quota)?;
+        if removed > 0 {
+            eprintln!("retention expired {removed} records")
+        }
+        Ok(())
+    });
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result=runtime.block_on(async{
+        let listener=TcpListener::bind(("127.0.0.1",cfg.port)).await?;
+        let port=listener.local_addr()?.port();
+        let connector=connector(cfg.upstream_ca)?;
+        let proxy=Proxy{client:Client::builder(TokioExecutor::new()).build(connector),session:session.clone(),policy:Arc::new(cfg.policy),targets:cfg.inspect,tls,tx,loss:loss.clone(),port};
+        println!("{}",serde_json::json!({"port":port,"session":session}));
+        let stop=tokio::signal::ctrl_c();tokio::pin!(stop);
+        loop {tokio::select! {
+            _=&mut stop=>break,
+            conn=listener.accept()=>{
+                let (socket,_)=conn?;
+                let proxy=proxy.clone();
+                tokio::spawn(async move{
+                    let svc=service_fn(move|req|proxy.clone().route(req));
+                    if hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket),svc).with_upgrades().await.is_err(){eprintln!("client connection ended with protocol error")}
+                });
+            }
+        }}
+        Ok::<(),anyhow::Error>(())
+    });
+    drop(runtime);
+    writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("recorder panicked"))??;
+    ensure!(loss.load(Ordering::Relaxed) == 0, "recording incomplete");
+    result
+}

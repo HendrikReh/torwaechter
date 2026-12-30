@@ -1,0 +1,118 @@
+use crate::policy::Exchange;
+use anyhow::{Result, bail, ensure};
+
+pub struct Filter(Vec<Clause>);
+struct Clause {
+    field: String,
+    op: String,
+    value: String,
+    number: Option<u64>,
+}
+
+impl Filter {
+    pub fn parse(query: &str) -> Result<Self> {
+        let mut clauses = Vec::new();
+        for part in query
+            .split(" and ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mut words = part.splitn(3, ' ');
+            let field = words.next().unwrap();
+            let op = words.next().unwrap_or("");
+            let value = words.next().unwrap_or("").trim_matches('"');
+            let number = match field {
+                "response.status" | "duration" | "response.size" | "request.size" => {
+                    ensure!(
+                        matches!(op, ">" | "<" | ">=" | "<=" | "==" | "!="),
+                        "expected numeric comparison"
+                    );
+                    let digits = value.trim_end_matches(char::is_alphabetic);
+                    let multiplier = match &value[digits.len()..] {
+                        "" | "ms" => 1,
+                        "s" | "KB" => 1000,
+                        "MB" => 1000000,
+                        _ => bail!("unknown unit"),
+                    };
+                    Some(
+                        digits
+                            .parse::<u64>()?
+                            .checked_mul(multiplier)
+                            .ok_or_else(|| anyhow::anyhow!("too large"))?,
+                    )
+                }
+                "method" | "host" | "path" | "coverage" | "protocol" | "session" | "text" => {
+                    ensure!(
+                        matches!(op, "==" | "!=" | "endswith" | "contains"),
+                        "expected string comparison"
+                    );
+                    None
+                }
+                _ => bail!("unknown filter field {field}"),
+            };
+            clauses.push(Clause {
+                field: field.into(),
+                op: op.into(),
+                value: value.to_lowercase(),
+                number,
+            })
+        }
+        Ok(Self(clauses))
+    }
+    pub fn matches(&self, r: &Exchange) -> bool {
+        self.0.iter().all(|c| {
+            if let Some(n) = c.number {
+                let v = match c.field.as_str() {
+                    "response.status" => u64::from(r.status),
+                    "duration" => r.duration_ms,
+                    "request.size" => r.request.bytes,
+                    _ => r.response.bytes,
+                };
+                match c.op.as_str() {
+                    ">" => v > n,
+                    "<" => v < n,
+                    ">=" => v >= n,
+                    "<=" => v <= n,
+                    "!=" => v != n,
+                    _ => v == n,
+                }
+            } else {
+                let text;
+                let v = match c.field.as_str() {
+                    "method" => &r.method,
+                    "host" => &r.host,
+                    "path" => &r.path,
+                    "protocol" => &r.protocol,
+                    "coverage" => &r.coverage,
+                    "session" => &r.session,
+                    _ => {
+                        text = serde_json::to_string(r).unwrap_or_default();
+                        &text
+                    }
+                }
+                .to_lowercase();
+                match c.op.as_str() {
+                    "contains" => v.contains(&c.value),
+                    "endswith" => v.ends_with(&c.value),
+                    "!=" => v != c.value,
+                    _ => v == c.value,
+                }
+            }
+        })
+    }
+}
+#[test]
+fn compound() {
+    let r = Exchange {
+        method: "get".into(),
+        duration_ms: 1500,
+        ..Default::default()
+    };
+    assert!(
+        Filter::parse("method == GET and duration > 1s")
+            .unwrap()
+            .matches(&r)
+    );
+    assert!(!Filter::parse("response.status >= 400").unwrap().matches(&r));
+    assert!(Filter::parse("host > 1").is_err());
+}

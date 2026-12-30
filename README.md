@@ -1,0 +1,35 @@
+# Torwächter
+
+Local privacy auditing for applications you control on macOS 15+. The Rust CLI binds to IPv4 loopback. It never sets a system proxy or installs a trusted certificate.
+
+## Build and run
+
+Use stable Rust, Xcode command line tools, CMake, and Python 3 for the local integration suite.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked
+cargo test --locked
+python3 tests/record.py
+target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile audit
+```
+
+Configure one consenting client to use HTTP proxy 127.0.0.1 port 8877. Stop with Ctrl-C to drain the writer. Standard HTTPS connections are opaque tunnels with byte counts. For an isolated lab client, start a new session with `--inspect example.test --ca-out session.pem` and explicitly trust that public certificate only in that client. Use a fresh file for each run. The signer is dropped before listening. The leaf key lives only in memory. The certificate expires in 24 hours. Remove the client trust setting and public file afterwards. No pinning bypass or verification disable switch is provided. Upstream verification uses public roots or, for a test origin, only the root given with `--upstream-ca`.
+
+```sh
+target/debug/torwaechter --db "$HOME/torwaechter.db" list --filter 'method == GET and host endswith "example.test"'
+target/debug/torwaechter --db "$HOME/torwaechter.db" list --session SESSION_ID
+target/debug/torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
+```
+
+The first command of a recording session prints its port and session ID as JSON. List output contains sensitive local data. Do not publish it directly. Filters accept method, host, path, coverage, protocol, session and text with ==, !=, contains and endswith. Numeric fields include duration (milliseconds or s), response.status, request.size and response.size (bytes, KB or MB).
+
+## Privacy and coverage
+
+* Metadata omits paths, headers, parameters and content. Audit keeps ordered query fields, masks known secrets and records JSON shape. Developer retains sanitized structured JSON and forms. Custom keeps values selected by `--include field1,field2`. `--redact name` adds exclusions. Secret exclusions win.
+* Redaction is heuristic. Paths, arbitrary query values and unrecognized fields may contain personal data or secrets. Use metadata for sensitive applications. No application attribution is implied by an explicit proxy. Any local process able to reach the port can use it. Use a single-user test environment.
+* SQLCipher encrypts the database. macOS Keychain stores a random key per absolute database path. Keep the path stable. Isolated automation may provide a strong TORWAECHTER_PASSPHRASE via its environment before creating the store. Default retention uses 30 days or 10,000 MB of serialized records, whichever comes first. Checks run at startup, every 128 records and shutdown. Deleted space is reusable inside the database.
+* Hyper streams HTTP bodies and forwards trailers. Inspection uses at most 256 KiB per body including gzip expansion. Oversized, interrupted or unsupported content is marked. WebSocket message sizes and opcodes, SSE boundaries and gRPC envelope lengths are summaries. Long streams are recorded on close. A full queue reports loss and triggers a nonzero exit.
+* Test fixtures run on loopback with temporary keys. They make no macOS trust changes. They cannot establish that a specific installed application used the proxy.
+
+Licensed under Apache-2.0.

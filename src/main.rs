@@ -1,0 +1,84 @@
+mod filter;
+mod policy;
+mod proxy;
+mod store;
+mod stream;
+mod tls;
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
+use store::Store;
+
+#[derive(Parser)]
+#[command(version, about = "Local, consent-based HTTP privacy recorder")]
+struct Cli {
+    #[arg(long, global = true, default_value = "torwaechter.db")]
+    db: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Start a loopback proxy. Stop and flush with Ctrl-C.
+    Record(Record),
+    /// Print newest records first, one JSON object per line.
+    List {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+        #[arg(long, default_value = "")]
+        filter: String,
+    },
+    /// Permanently remove a recording session.
+    Delete { session: String },
+}
+#[derive(Args)]
+pub struct Record {
+    #[arg(long, default_value_t = 8877)]
+    port: u16,
+    /// Exact hostnames to inspect with explicit client trust. Other HTTPS is tunneled.
+    #[arg(long, value_delimiter = ',')]
+    inspect: Vec<String>,
+    /// New file for this session's public root. Never installed by Torwaechter.
+    #[arg(long)]
+    ca_out: Option<PathBuf>,
+    /// Use only this trusted public root for lab origins instead of public roots.
+    #[arg(long)]
+    upstream_ca: Option<PathBuf>,
+    #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=36500))]
+    days: u32,
+    #[arg(long,default_value_t=10000,value_parser=clap::value_parser!(u64).range(1..=10000000))]
+    quota_mb: u64,
+    #[command(flatten)]
+    policy: policy::Policy,
+}
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let db = Store::open(&cli.db, matches!(cli.command, Command::Record(_)))?;
+    match cli.command {
+        Command::Record(cfg) => proxy::run(db, cfg)?,
+        Command::List {
+            session,
+            limit,
+            filter,
+        } => {
+            let predicate = filter::Filter::parse(&filter)?;
+            let mut printed = 0;
+            db.visit(
+                session.as_deref(),
+                if filter.is_empty() { limit } else { u32::MAX },
+                |r| {
+                    if printed >= limit || !predicate.matches(&r) {
+                        return Ok(());
+                    }
+                    printed += 1;
+                    println!("{}", serde_json::to_string(&r)?);
+                    Ok(())
+                },
+            )?
+        }
+        Command::Delete { session } => println!("Removed {} records", db.delete(&session)?),
+    }
+    Ok(())
+}
