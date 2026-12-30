@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "torwaechter",
+  "project_id": "a5470ecb-18e3-497a-9a53-d9560a6a5317"
+}
