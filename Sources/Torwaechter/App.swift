@@ -48,7 +48,9 @@ struct Dashboard: View {
                 }
                 Section("Saved filters") {
                     ForEach(model.saved,id:\.self) { query in
-                        Button(query) { model.filter=query }.buttonStyle(.plain)
+                        Button { model.filter=query } label: {
+                            Text(highlightedQuery(query)).font(.system(.caption,design:.monospaced))
+                        }.buttonStyle(.plain).accessibilityLabel("Apply filter "+query)
                     }
                 }
             }.navigationSplitViewColumnWidth(min:170,ideal:210)
@@ -57,6 +59,10 @@ struct Dashboard: View {
                 HStack {
                     TextField("Filter exchanges",text:$model.filter)
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityHint("Enter a field, operator and value. Join conditions with and.")
+                        .textInputSuggestions {
+                            ForEach(["method == GET","response.status >= 400","privacy.category == fingerprinting","text matches event","coverage == tunnel"].filter { $0.hasPrefix(model.filter) },id:\.self) { Text($0) }
+                        }
                         .onSubmit { model.error="";Task { await model.reload() } }
                     Menu {
                         ForEach(["privacy.category == fingerprinting","response.status >= 400","method == POST","duration > 500ms","coverage == tunnel"],id:\.self) { q in
@@ -64,7 +70,7 @@ struct Dashboard: View {
                         }
                         Button("Save filter") { model.save() }
                     } label: { Image(systemName:"line.3.horizontal.decrease.circle") }
-                    .menuStyle(.borderlessButton).fixedSize()
+                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Filter suggestions and saved filters")
                 }.padding(.horizontal)
                 Table(model.rows.filter { model.session == nil || $0.session == model.session },selection:$model.selected) {
                     TableColumn("Method",value:\.method).width(72)
@@ -82,6 +88,10 @@ struct Dashboard: View {
                 HStack {
                     Circle().fill(model.running ? Color.red:.secondary).frame(width:8,height:8)
                     Text(model.running ? "127.0.0.1:\(model.port)":"Idle")
+                    if let url=model.rootURL, let expiry=model.expires {
+                        Button("Show certificate") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        Text("Expires "+expiry.formatted(date:.abbreviated,time:.shortened))
+                    }
                     Text(model.message).lineLimit(2).textSelection(.enabled)
                     Spacer()
                     Text("\(model.rows.count) / 250")
@@ -93,7 +103,7 @@ struct Dashboard: View {
         }
         .toolbar {
             Button(model.running ? "Stop":"Record",systemImage:model.running ? "stop.fill":"record.circle") {
-                if model.running { model.stop() } else { setup=true }
+                if model.running { model.stop() } else { model.loadProfile(for:model.appLabel); setup=true }
             }.keyboardShortcut("r")
             Button(model.paused ? "Resume display":"Pause display",systemImage:model.paused ? "play":"pause") {
                 model.paused.toggle()
@@ -106,6 +116,9 @@ struct Dashboard: View {
                 Text("Record a local session").font(.title2.bold())
                 Text("Only route clients you control. Any local process can use this port.").foregroundStyle(.secondary)
                 TextField("Port",text:$model.port)
+                TextField("Client preset",text:$model.appLabel,prompt:Text("Optional app name"))
+                    .onChange(of:model.appLabel) { _, value in model.loadProfile(for:value) }
+                Text("A preset configures this session. It does not restrict which local apps may connect.").font(.caption)
                 Picker("Profile",selection:$model.profile) {
                     ForEach(["metadata","audit","developer","custom"],id:\.self) { Text($0.capitalized).tag($0) }
                 }
@@ -114,11 +127,12 @@ struct Dashboard: View {
                 TextField("Inspect HTTPS hosts",text:$model.hosts,prompt:Text("Optional, comma-separated"))
                 Text(model.hosts.isEmpty ? "HTTPS will remain encrypted." : "Create a temporary public root for the named hosts. Configure trust only in your selected test client. No system settings change.").font(.callout)
                 HStack {
+                    Button(model.appLabel.isEmpty ? "Save defaults":"Save preset") { model.rememberProfile() }
                     Button("Cancel") { setup=false }.keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("Start Recording") { setup=false;model.start() }.keyboardShortcut(.defaultAction)
                 }
-            }.formStyle(.grouped).frame(width:510,height:470)
+            }.formStyle(.grouped).frame(width:560,height:570)
         }
         .task {
             while !Task.isCancelled {
@@ -127,4 +141,22 @@ struct Dashboard: View {
             }
         }
     }
+}
+
+func highlightedQuery(_ query: String) -> AttributedString {
+    var output = AttributedString()
+    var slot = 0
+    for (index,token) in query.split(separator:" ",omittingEmptySubsequences:false).enumerated() {
+        if index > 0 { output += AttributedString(" ") }
+        var fragment = AttributedString(String(token))
+        if token == "and" {
+            fragment.foregroundColor = Color.secondary
+            slot = 0
+        } else if !token.isEmpty {
+            fragment.foregroundColor = slot == 0 ? Color.accentColor : slot == 1 ? Color.purple : Color.primary
+            slot += 1
+        }
+        output += fragment
+    }
+    return output
 }

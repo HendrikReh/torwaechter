@@ -8,6 +8,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header('Set-Cookie','session=secret_marker')
+        if self.path.startswith('/http2'):
+            self.send_header('Content-Length',str(len(self.path.encode()) + (5 if 'short' in self.path else 0)))
         self.end_headers()
         self.wfile.write(self.path.encode())
     def do_POST(self):
@@ -114,6 +116,64 @@ class Record(unittest.TestCase):
         rows=self.read(p)
         self.assertNotIn('beacon',str(rows))
         self.assertEqual(rows[0]['coverage'],'tunnel')
+
+    def test_http2(self):
+        origin=self.local_tls()
+        ca=self.dir/'local.pem'
+        p=self.start('--inspect','127.0.0.1','--ca-out',str(ca),'--upstream-ca',str(origin))
+        data=subprocess.check_output(['curl','-q','--silent','--show-error','--fail','--http2',
+            '--max-time','12','--proxy',f'http://127.0.0.1:{self.proxy}','--noproxy','',
+            '--cacert',ca,'--write-out',' %{http_version}',f'https://127.0.0.1:{self.port}/http2'])
+        self.assertEqual(data,b'/http2 2')
+        self.assertTrue(any(r['protocol'].startswith('HTTP/2') for r in self.read(p)))
+
+    def test_http2_truncated(self):
+        origin=self.local_tls()
+        ca=self.dir/'local.pem'
+        p=self.start('--inspect','127.0.0.1','--ca-out',str(ca),'--upstream-ca',str(origin))
+        failure=subprocess.run(['curl','-q','--silent','--show-error','--fail','--http2',
+            '--max-time','12','--proxy',f'http://127.0.0.1:{self.proxy}','--noproxy','',
+            '--cacert',ca,f'https://127.0.0.1:{self.port}/http2-short'],capture_output=True)
+        self.assertNotEqual(failure.returncode,0)
+        rows=self.read(p)
+        self.assertTrue(any(r['response']['state']=='interrupted' for r in rows),rows)
+
+    def test_large_and_compressed(self):
+        import gzip
+        p=self.start('--profile','developer')
+        c=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=10)
+        body=json.dumps({'note':'x'*20000,'token':'secret_marker'}).encode()
+        url=f'http://127.0.0.1:{self.port}/large'
+        raw=gzip.compress(body)
+        c.request('POST',url,raw,{'Content-Type':'application/json','Content-Encoding':'gzip'})
+        self.assertEqual(c.getresponse().read(),raw)
+        big=bytes(300000)
+        c.request('POST',url,big,{'Content-Type':'application/octet-stream'})
+        self.assertEqual(c.getresponse().read(),big)
+        c.close()
+        rows=self.read(p)
+        self.assertEqual(len(rows),2)
+        self.assertTrue(any(r['request']['state']=='over-limit' for r in rows))
+        self.assertTrue(any((r['request']['body'] or {}).get('note')=='x'*20000 for r in rows))
+
+    def test_recover_committed_rows(self):
+        import time
+        p=self.start()
+        c=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=8)
+        c.request('GET',f'http://127.0.0.1:{self.port}/committed')
+        self.assertEqual(c.getresponse().read(),b'/committed')
+        c.close()
+        for _ in range(10):
+            data=subprocess.check_output(self.cli+['list'],env=self.env,text=True)
+            if 'committed' in data:
+                break
+            time.sleep(0.1)
+        self.assertIn('committed',data)
+        # Terminate only this test's proxy process to exercise unclean shutdown.
+        p.kill()
+        p.communicate(timeout=10)
+        again=self.start()
+        self.assertIn('committed',str(self.read(again)))
 
     def test_metadata(self):
         p=self.start('--profile','metadata')

@@ -120,3 +120,33 @@ async fn fragmented_messages() {
         2
     );
 }
+
+/// Resolve present fields from the trusted local schema. Discard values.
+pub fn describe(mut bytes: &[u8], descriptor: &prost_reflect::MessageDescriptor) -> Option<Value> {
+    let mut envelopes = grpc(bytes)?;
+    for item in envelopes.as_array_mut()? {
+        let len = item["bytes"].as_u64()? as usize;
+        if bytes[0] == 0 {
+            let message =
+                prost_reflect::DynamicMessage::decode(descriptor.clone(), bytes.get(5..5 + len)?)
+                    .ok()?;
+            item["message"] = json!(descriptor.full_name());
+            item["fields"] = json!(
+                message
+                    .fields()
+                    .map(|(field, _)| field.name().to_owned())
+                    .collect::<Vec<_>>()
+            );
+        }
+        bytes = bytes.get(5 + len..)?;
+    }
+    Some(envelopes)
+}
+#[test]
+fn schema_names_only() {
+    use prost_reflect::{ReflectMessage, prost_types::FileDescriptorProto};
+    let d = FileDescriptorProto::default().descriptor();
+    let result = describe(&[0, 0, 0, 0, 5, 10, 3, 97, 98, 99], &d).unwrap();
+    assert_eq!(result[0]["fields"], json!(["name"]));
+    assert!(!result.to_string().contains("abc"));
+}

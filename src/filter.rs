@@ -44,7 +44,8 @@ impl Filter {
                 "method" | "host" | "path" | "coverage" | "protocol" | "privacy.category"
                 | "session" | "text" => {
                     ensure!(
-                        matches!(op, "==" | "!=" | "endswith" | "contains"),
+                        matches!(op, "==" | "!=" | "endswith" | "contains")
+                            || (field == "text" && op == "matches" && !value.is_empty()),
                         "expected string comparison"
                     );
                     None
@@ -58,7 +59,17 @@ impl Filter {
                 number,
             })
         }
+        ensure!(
+            clauses.iter().filter(|c| c.op == "matches").count() <= 1,
+            "use one full-text phrase per filter"
+        );
         Ok(Self(clauses))
+    }
+    pub fn phrase(&self) -> Option<String> {
+        self.0
+            .iter()
+            .find(|c| c.field == "text" && c.op == "matches")
+            .map(|c| format!("\"{}\"", c.value.replace('"', "\"\"")))
     }
     pub fn matches(&self, r: &Exchange) -> bool {
         self.0.iter().all(|c| {
@@ -78,6 +89,9 @@ impl Filter {
                     _ => v == n,
                 }
             } else {
+                if c.op == "matches" {
+                    return true;
+                }
                 let text;
                 let v = match c.field.as_str() {
                     "privacy.category" => {

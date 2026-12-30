@@ -85,10 +85,14 @@ import Security
 
 struct MonitoringView: View {
     @ObservedObject var monitor: Monitor
+    private var available: Bool { FileManager.default.fileExists(atPath:Bundle.main.bundleURL.appending(path:"Contents/Library/SystemExtensions/"+Monitor.identifier+".systemextension").path) }
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             Text("Connection monitor").font(.title2.bold())
             Text("Records new connections in memory for selected builds and this user. No payload capture. Reselect after updates.")
+            if !available {
+                Text("This local build does not include a provisioned Network Extension. Use Record in the traffic window for explicit proxy inspection.").foregroundStyle(.secondary)
+            }
             HStack {
                 Button("Activate extension") { monitor.activate() }
                 Button("Deactivate") { monitor.activate(removing:true) }
@@ -102,6 +106,6 @@ struct MonitoringView: View {
                 Button("Stop and remove") { Task { await monitor.configure(remove:true) } }
             }
             ScrollView { Text(monitor.info).font(.system(.caption,design:.monospaced)).textSelection(.enabled) }
-        }.padding().frame(minWidth:640,minHeight:420)
+        }.padding().frame(minWidth:640,minHeight:420).disabled(!available)
     }
 }

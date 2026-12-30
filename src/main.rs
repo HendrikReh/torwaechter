@@ -1,5 +1,6 @@
 mod analysis;
 mod filter;
+mod payload;
 mod plugin;
 mod policy;
 mod proxy;
@@ -73,6 +74,9 @@ pub struct Record {
     /// Use only this trusted public root for lab origins instead of public roots.
     #[arg(long)]
     upstream_ca: Option<PathBuf>,
+    /// Local protobuf FileDescriptorSet, including imports.
+    #[arg(long)]
+    grpc_schema: Option<PathBuf>,
     #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=36500))]
     days: u32,
     #[arg(long,default_value_t=10000,value_parser=clap::value_parser!(u64).range(1..=10000000))]
@@ -111,22 +115,13 @@ fn main() -> Result<()> {
             filter,
         } => {
             let predicate = filter::Filter::parse(&filter)?;
-            let mut printed = 0;
-            db.visit(
-                session.as_deref(),
-                if filter.is_empty() { limit } else { u32::MAX },
-                |r| {
-                    if printed >= limit || !predicate.matches(&r) {
-                        return Ok(());
-                    }
-                    printed += 1;
-                    let mut doc = serde_json::to_value(&r)?;
-                    doc["findings"] =
-                        serde_json::Value::Array(analysis::findings(&r, &analysis::BUILTIN));
-                    println!("{}", doc);
-                    Ok(())
-                },
-            )?
+            db.search(session.as_deref(), limit, &predicate, |r| {
+                let mut doc = serde_json::to_value(&r)?;
+                doc["findings"] =
+                    serde_json::Value::Array(analysis::findings(&r, &analysis::BUILTIN));
+                println!("{}", doc);
+                Ok(())
+            })?
         }
         Command::Delete { session } => println!("Removed {} records", db.delete(&session)?),
     }

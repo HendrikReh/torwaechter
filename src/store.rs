@@ -80,18 +80,63 @@ impl Store {
             .context("SQLCipher is required")?;
         ensure!(!version.is_empty(), "SQLCipher unavailable");
         db.busy_timeout(std::time::Duration::from_secs(3))?;
-        db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;
+        db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS body_key(id INTEGER PRIMARY KEY, material BLOB NOT NULL);
+
             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, stamp INTEGER NOT NULL, data TEXT NOT NULL, size INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS by_session ON events(session,id);
             CREATE INDEX IF NOT EXISTS by_time ON events(stamp);").context("cannot open encrypted recordings (check key)")?;
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='event_search')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            db.execute_batch("BEGIN IMMEDIATE; INSERT OR IGNORE INTO body_key VALUES(1,randomblob(32));
+             CREATE TABLE IF NOT EXISTS bodies(event INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, data BLOB NOT NULL);
+             CREATE VIRTUAL TABLE IF NOT EXISTS event_search USING fts5(data,content='events',content_rowid='id');
+             CREATE TRIGGER IF NOT EXISTS index_event AFTER INSERT ON events BEGIN
+               INSERT INTO event_search(rowid,data) VALUES(new.id,new.data);
+             END;
+             CREATE TRIGGER IF NOT EXISTS remove_event AFTER DELETE ON events BEGIN
+               INSERT INTO event_search(event_search,rowid,data) VALUES('delete',old.id,old.data);
+             END;
+             INSERT INTO event_search(event_search) VALUES('rebuild'); COMMIT;")?;
+        }
         Ok(Self(db))
     }
     pub fn add(&self, r: &Exchange) -> Result<()> {
-        let data = serde_json::to_string(r)?;
+        let mut data = serde_json::to_string(r)?;
+        let size = data.len();
+        let mut payload = None;
+        if size > 16384 && (r.request.body.is_some() || r.response.body.is_some()) {
+            let mut summary = r.clone();
+            payload = Some(serde_json::to_vec(&(
+                summary.request.body.take(),
+                summary.response.body.take(),
+            ))?);
+            data = serde_json::to_string(&summary)?;
+        }
+        let tx = if payload.is_some() && self.0.is_autocommit() {
+            Some(self.0.unchecked_transaction()?)
+        } else {
+            None
+        };
         self.0.execute(
             "INSERT INTO events(session,stamp,data,size) VALUES(?,?,?,?)",
-            params![r.session, r.time, data, data.len() as i64],
+            params![r.session, r.time, data, size as i64],
         )?;
+        if let Some(bytes) = payload {
+            let id = self.0.last_insert_rowid();
+            let cipher = crate::payload::seal(&self.0, id, bytes)?;
+            self.0.execute(
+                "INSERT INTO bodies(event,data) VALUES(?,?)",
+                params![id, cipher],
+            )?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?
+        }
         Ok(())
     }
     pub fn trim(&mut self, days: u32, quota: i64) -> Result<usize> {
@@ -130,14 +175,146 @@ impl Store {
         limit: u32,
         mut f: impl FnMut(Exchange) -> Result<()>,
     ) -> Result<()> {
-        let mut stmt = self.0.prepare(
-            "SELECT data FROM events WHERE (?1 IS NULL OR session=?1) ORDER BY id DESC LIMIT ?2",
-        )?;
-        for entry in stmt.query_map(params![session, i64::from(limit)], |row| {
-            row.get::<_, String>(0)
-        })? {
-            f(serde_json::from_str(&entry?)?)?
+        self.search(session, limit, &crate::filter::Filter::parse("")?, &mut f)
+    }
+    pub fn search(
+        &self,
+        session: Option<&str>,
+        limit: u32,
+        filter: &crate::filter::Filter,
+        mut f: impl FnMut(Exchange) -> Result<()>,
+    ) -> Result<()> {
+        if limit == 0 {
+            return Ok(());
         }
+        let mut sql = String::from(
+            "SELECT e.id,e.data,b.data FROM events e LEFT JOIN bodies b ON e.id=b.event WHERE 1",
+        );
+        let mut params = Vec::new();
+        if let Some(s) = session {
+            sql.push_str(" AND e.session=?");
+            params.push(s.to_owned())
+        }
+        if let Some(term) = filter.phrase() {
+            sql.push_str(
+                " AND e.id IN (SELECT rowid FROM event_search WHERE event_search MATCH ?)",
+            );
+            params.push(term)
+        }
+        sql.push_str(" ORDER BY e.id DESC");
+        let mut stmt = self.0.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut seen = 0;
+        while let Some(row) = rows.next()? {
+            let mut r: Exchange = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            if let Some(mut blob) = row.get::<_, Option<Vec<u8>>>(2)? {
+                let len = crate::payload::open(&self.0, row.get(0)?, &mut blob)?;
+                (r.request.body, r.response.body) = serde_json::from_slice(&blob[..len])?;
+            }
+            if filter.matches(&r) {
+                f(r)?;
+                seen += 1;
+                if seen == limit {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::Filter;
+    #[test]
+    fn encrypted_payload_and_retention() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.db");
+        let mut db = Store::keyed(&path, "ephemeral testing passphrase", true)?;
+        let mut r = Exchange {
+            time: now(),
+            session: "lab".into(),
+            path: "/uniqueexample".into(),
+            ..Default::default()
+        };
+        r.response.body = Some(serde_json::json!({"event":"abcdef".repeat(5000)}));
+        db.add(&r)?;
+        let mut count = 0;
+        db.search(
+            None,
+            1,
+            &Filter::parse("text matches uniqueexample")?,
+            |item| {
+                assert_eq!(r.response.body, item.response.body);
+                count += 1;
+                Ok(())
+            },
+        )?;
+        assert_eq!(count, 1);
+        let mut raw: Vec<u8> =
+            db.0.query_row("SELECT data FROM bodies", [], |row| row.get(0))?;
+        assert!(!raw.windows(6).any(|s| s == b"abcdef"));
+        raw[1] ^= 1;
+        assert!(crate::payload::open(&db.0, 1, &mut raw).is_err());
+        assert_eq!(db.trim(30, 10)?, 1);
+        assert_eq!(
+            db.0.query_row("SELECT count(*) FROM bodies", [], |row| row
+                .get::<_, i64>(0))?,
+            0
+        );
+        r.time = 0;
+        db.add(&r)?;
+        assert_eq!(db.trim(30, 100_000)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "explicit local release benchmark with temporary storage"]
+    fn million_records() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::keyed(
+            &dir.path().join("bench.db"),
+            "ephemeral testing passphrase",
+            true,
+        )?;
+        let mut r = Exchange {
+            session: "benchmark".into(),
+            time: now(),
+            host: "origin.invalid".into(),
+            method: "GET".into(),
+            ..Default::default()
+        };
+        for _ in 0..100 {
+            db.batch(|dest| {
+                let mut stmt = dest.0.prepare_cached(
+                    "INSERT INTO events(session,stamp,data,size) VALUES(?,?,?,?)",
+                )?;
+                for i in 0..10000 {
+                    r.path = if i == 0 { "/rarebenchmark" } else { "/common" }.into();
+                    let data = serde_json::to_string(&r)?;
+                    stmt.execute(params![r.session, r.time, data, data.len() as i64])?;
+                }
+                Ok(())
+            })?;
+        }
+        let query = Filter::parse("text matches rarebenchmark")?;
+        let mut times = vec![];
+        for _ in 0..11 {
+            let start = std::time::Instant::now();
+            let mut n = 0;
+            db.search(None, 100, &query, |_| {
+                n += 1;
+                Ok(())
+            })?;
+            assert_eq!(n, 100);
+            times.push(start.elapsed().as_micros());
+        }
+        times.sort();
+        println!(
+            "1M rows, 100 matching rows, median {} us, slowest {} us",
+            times[5], times[10]
+        );
         Ok(())
     }
 }

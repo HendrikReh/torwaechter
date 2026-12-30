@@ -16,6 +16,7 @@ hyper = { version = "1", features = ["full"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "webpki-roots", "aws-lc-rs", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "server-auto", "tokio", "http1", "http2"] }
 rcgen = "0.14"
+prost-reflect = "0.16"
 ring = "0.17"
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,3 +29,6 @@ zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+
+[dev-dependencies]
+tempfile = "3"

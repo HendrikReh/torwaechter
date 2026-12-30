@@ -43,6 +43,7 @@ struct Proxy {
     session: String,
     policy: Arc<Policy>,
     targets: Vec<String>,
+    schema: Option<prost_reflect::DescriptorPool>,
     tls: Option<TlsAcceptor>,
     tx: SyncSender<Exchange>,
     loss: Arc<AtomicU64>,
@@ -72,6 +73,7 @@ struct Tap {
     policy: Arc<Policy>,
     reply: bool,
     kind: String,
+    descriptor: Option<prost_reflect::MessageDescriptor>,
     encoding: String,
     buf: Vec<u8>,
     bytes: u64,
@@ -114,6 +116,18 @@ impl Drop for Tap {
         side.bytes = self.bytes;
         self.policy
             .finish(side, &self.buf, &self.kind, &self.encoding, self.done);
+        if side.state == "grpc-envelopes"
+            && self.encoding.is_empty()
+            && let Some(d) = &self.descriptor
+        {
+            side.body = crate::stream::describe(&self.buf, d);
+            side.state = if side.body.is_some() {
+                "grpc-fields"
+            } else {
+                "invalid-grpc"
+            }
+            .into();
+        }
     }
 }
 fn reply(status: u16) -> Response<Wire> {
@@ -182,6 +196,19 @@ impl Proxy {
                 r.request = side
             }
         }
+        let descriptor = self.schema.as_ref().and_then(|pool| {
+            let r = p.row.lock().unwrap();
+            let (service, name) = r.path.strip_prefix('/')?.split_once('/')?;
+            let method = pool
+                .get_service_by_name(service)?
+                .methods()
+                .find(|m| m.name() == name)?;
+            Some(if reply {
+                method.output()
+            } else {
+                method.input()
+            })
+        });
         Tap {
             done: body.is_end_stream(),
             body,
@@ -189,6 +216,7 @@ impl Proxy {
             policy: self.policy.clone(),
             reply,
             kind: read("content-type"),
+            descriptor,
             encoding: read("content-encoding"),
             buf: vec![],
             bytes: 0,
@@ -231,6 +259,11 @@ impl Proxy {
             .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
         let downstream = ws.then(|| hyper::upgrade::on(&mut req));
         let (mut parts, body) = req.into_parts();
+        // Hyper treats HTTP_2 as a strict upstream requirement. Let the connector
+        // negotiate ALPN independently of the connection to the inspecting client.
+        if parts.version == hyper::Version::HTTP_2 {
+            parts.version = hyper::Version::HTTP_11;
+        }
         strip(&mut parts.headers);
         if ws {
             parts
@@ -366,7 +399,7 @@ impl Proxy {
             drop(p);
             let svc = service_fn(move |req| self.clone().forward(req, Some(a.clone())));
             if Builder::new(TokioExecutor::new())
-                .serve_connection(TokioIo::new(stream), svc)
+                .serve_connection_with_upgrades(TokioIo::new(stream), svc)
                 .await
                 .is_err()
             {
@@ -413,16 +446,36 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         .as_deref()
         .map(|path| tls::scoped(&cfg.inspect, path))
         .transpose()?;
+    let schema = cfg
+        .grpc_schema
+        .map(|path| -> Result<_> {
+            ensure!(
+                path.is_file() && path.metadata()?.len() < 16 * 1024 * 1024,
+                "schema must be under 16 MiB"
+            );
+            Ok(prost_reflect::DescriptorPool::decode(
+                std::fs::read(path)?.as_slice(),
+            )?)
+        })
+        .transpose()?;
     let (tx, rx) = mpsc::sync_channel(256);
     let loss = Arc::new(AtomicU64::new(0));
     let quota = cfg.quota_mb as i64 * 1_000_000;
     let days = cfg.days;
     let writer = std::thread::spawn(move || -> Result<()> {
         let mut removed = db.trim(days, quota)?;
-        for (i, row) in rx.into_iter().enumerate() {
-            db.add(&row)?;
-            if i % 128 == 127 {
-                removed += db.trim(days, quota)?
+        let mut since_trim = 0;
+        while let Ok(first) = rx.recv() {
+            db.batch(|dest| {
+                for row in std::iter::once(first).chain(rx.try_iter().take(63)) {
+                    dest.add(&row)?;
+                    since_trim += 1;
+                }
+                Ok(())
+            })?;
+            if since_trim >= 128 {
+                removed += db.trim(days, quota)?;
+                since_trim = 0
             }
         }
         removed += db.trim(days, quota)?;
@@ -432,25 +485,48 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         Ok(())
     });
     let runtime = tokio::runtime::Runtime::new()?;
-    let result=runtime.block_on(async{
-        let listener=TcpListener::bind(("127.0.0.1",cfg.port)).await?;
-        let port=listener.local_addr()?.port();
-        let connector=connector(cfg.upstream_ca)?;
-        let proxy=Proxy{client:Client::builder(TokioExecutor::new()).build(connector),session:session.clone(),policy:Arc::new(cfg.policy),targets:cfg.inspect,tls,tx,loss:loss.clone(),port};
-        println!("{}",serde_json::json!({"port":port,"session":session}));
-        let stop=tokio::signal::ctrl_c();tokio::pin!(stop);
-        loop {tokio::select! {
-            _=&mut stop=>break,
-            conn=listener.accept()=>{
-                let (socket,_)=conn?;
-                let proxy=proxy.clone();
-                tokio::spawn(async move{
-                    let svc=service_fn(move|req|proxy.clone().route(req));
-                    if hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket),svc).with_upgrades().await.is_err(){eprintln!("client connection ended with protocol error")}
-                });
-            }
-        }}
-        Ok::<(),anyhow::Error>(())
+    let result = runtime.block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", cfg.port)).await?;
+        let port = listener.local_addr()?.port();
+        let connector = connector(cfg.upstream_ca)?;
+        let proxy = Proxy {
+            schema,
+            client: Client::builder(TokioExecutor::new()).build(connector),
+            session: session.clone(),
+            policy: Arc::new(cfg.policy),
+            targets: cfg.inspect,
+            tls,
+            tx,
+            loss: loss.clone(),
+            port,
+        };
+        let stop = tokio::signal::ctrl_c();
+        tokio::pin!(stop);
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        println!("{}", serde_json::json!({"port":port,"session":session}));
+        loop {
+            let conn = tokio::select! {
+                _ = &mut stop => break,
+                _ = terminate.recv() => break,
+                conn = listener.accept() => conn,
+            };
+            let (socket, _) = conn?;
+            let proxy = proxy.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req| proxy.clone().route(req));
+                let result = hyper::server::conn::http1::Builder::new()
+                    .timer(hyper_util::rt::TokioTimer::new())
+                    .header_read_timeout(Duration::from_secs(30))
+                    .serve_connection(TokioIo::new(socket), svc)
+                    .with_upgrades()
+                    .await;
+                if result.is_err() {
+                    eprintln!("client connection ended with protocol error")
+                }
+            });
+        }
+        Ok::<(), anyhow::Error>(())
     });
     drop(runtime);
     writer

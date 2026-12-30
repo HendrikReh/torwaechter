@@ -59,3 +59,21 @@ Use `compare FIRST SECOND` with two session IDs. Counts, byte totals and observe
 For portable full-fidelity local records, use `--format archive` with a separate strong TORWAECHTER_ARCHIVE_KEY environment variable for both export and import. The SQLCipher archive retains private data. Never share it as a public report.
 
 `plugin FILE.wasm --session ID` invokes a Wasm export named analyze on up to 10,000 recent records. Inputs are HTTP status (i32), request and response bytes (i64 each) and parameter count (i32). The i32 result is a numeric score. Modules have no host imports, one 4 MiB memory, a bounded table and execution fuel limits.
+
+## Local release checks
+
+The primary target is the Apple Silicon development Mac. Use `scripts/verify-local.sh` for the release suite. The workflow on GitHub is manual only. Use `scripts/package-local.sh` to build an ad hoc signed app and ZIP in a fresh directory under `target/dist`. The app uses its bundled CLI. No installer or admin rights are needed for explicit proxy mode. The local package omits the Network Extension.
+
+Run `python3 scripts/bench.py target/release/torwaechter` for loopback measurements. Run `cargo test --release --locked million_records -- --ignored --nocapture` for the larger temporary search dataset. Set MACOSX_DEPLOYMENT_TARGET to 15.0 and CARGO_TARGET_DIR to the checkout's target directory when invoking Cargo directly.
+
+Use `text matches example` for indexed token search over the stored summary. Use `text contains example` for a substring scan including hydrated structured bodies. Serialized records larger than 16 KiB with bodies store those bodies in a separate AES-GCM envelope under an independent random key protected by SQLCipher. The bounded inspection limit still applies. The recorder accepts `--grpc-schema FILE` for a protobuf FileDescriptorSet with dependencies. Uncompressed gRPC envelopes on a known route expose message and populated field names only.
+
+### Distribution configuration
+
+For a Developer ID build set SIGN_IDENTITY explicitly. To package the extension also set WITH_EXTENSION=1, TEAM_ID, APP_PROFILE and FLOW_PROFILE to the matching team and provisioning files. Set NOTARY_PROFILE only when submitting to Apple is intended. This opt-in path uses the Keychain profile with notarytool, staples the accepted app and writes a separate archive. Verify installation on a clean Mac before distributing. The HEAD formula under Formula is for the CLI in a Homebrew tap with repository access.
+
+### Operational limits
+
+The GUI's named client presets select a policy at launch. They do not authenticate the connecting client. Shared filters are evaluated on the recording store. The app keeps saved filters and field-name preferences outside the encrypted database. Its trust file is removed on normal stop. Interrupted sessions may leave the public certificate on disk until manually removed. All signing keys for the proxy session are memory-only. Quit and remove the test client's trust setting after inspection.
+
+Only use the proxy for software and accounts you are authorized to inspect. This tool cannot observe connections that never reach it. Protect local reports and database backups, especially when using developer mode. There is no background analytics or update service.

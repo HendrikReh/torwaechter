@@ -61,7 +61,27 @@ enum Engine {
     @Published var message = "Ready"
     @Published var filter = ""
     @Published var error = ""
-    @Published var profile = "audit"
+    @Published var profile = UserDefaults.standard.string(forKey:"defaultProfile") ?? "audit"
+    @Published var appLabel = ""
+    @Published var rootURL: URL?
+    @Published var expires: Date?
+    func loadProfile(for label:String) {
+        let defaults=UserDefaults.standard
+        profile = defaults.string(forKey:"profile."+label) ?? defaults.string(forKey:"defaultProfile") ?? "audit"
+        redactions=defaults.string(forKey:"redact."+label) ?? defaults.string(forKey:"defaultRedact") ?? ""
+        include=defaults.string(forKey:"include."+label) ?? defaults.string(forKey:"defaultInclude") ?? ""
+    }
+    func rememberProfile() {
+        let defaults=UserDefaults.standard
+        defaults.set(profile,forKey:appLabel.isEmpty ? "defaultProfile":"profile."+appLabel)
+        defaults.set(redactions,forKey:appLabel.isEmpty ? "defaultRedact":"redact."+appLabel)
+        defaults.set(include,forKey:appLabel.isEmpty ? "defaultInclude":"include."+appLabel)
+    }
+    func clearPublicRoot() {
+        if let rootURL { try? FileManager.default.removeItem(at: rootURL) }
+        rootURL=nil
+        expires=nil
+    }
     @Published var redactions = ""
     @Published var include = ""
     @Published var hosts = ""
@@ -72,15 +92,20 @@ enum Engine {
     var current: Row? { rows.first { $0.id == selected } }
     private var child: Process?
     private var reading = false
+    private var lastQuery: String?
+    private var lastWrite: Date?
     func start() {
         guard child == nil else { return }
         do {
             try FileManager.default.createDirectory(at: Engine.directory, withIntermediateDirectories: true, attributes: [.posixPermissions:0o700])
+            clearPublicRoot()
             var args = ["record","--port",port,"--profile",profile]
             if !redactions.isEmpty { args += ["--redact",redactions] }
             if profile == "custom" && !include.isEmpty { args += ["--include",include] }
             if !hosts.isEmpty {
                 let root = Engine.directory.appending(path: UUID().uuidString + ".pem")
+                rootURL=root
+                expires=Date().addingTimeInterval(86400)
                 args += ["--inspect",hosts,"--ca-out",root.path]
                 message = "Client trust file  \(root.path)"
             } else { message = "HTTPS tunnels only" }
@@ -102,6 +127,7 @@ enum Engine {
             }
             p.terminationHandler = { [weak self] process in
                 Task { @MainActor in
+                    self?.clearPublicRoot()
                     self?.child = nil
                     self?.running = false
                     self?.message = process.terminationStatus == 0 ? "Stopped" : "Recording failed"
@@ -114,9 +140,11 @@ enum Engine {
         } catch { self.error = error.localizedDescription }
     }
     func stop() { if child?.isRunning == true { child?.interrupt() } }
-    func shutdown() { stop(); child?.waitUntilExit() }
+    func shutdown() { stop(); child?.waitUntilExit(); clearPublicRoot() }
     func reload() async {
         guard !reading, !paused, FileManager.default.fileExists(atPath:Engine.db.path) else { return }
+        let modified = try? Engine.db.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        if lastQuery == filter && modified == lastWrite { return }
         reading = true
         defer { reading = false }
         let query = filter
@@ -124,7 +152,7 @@ enum Engine {
             let result = try await Task.detached {
                 try Row.decode(Engine.read(["list","--limit","250","--filter",query]))
             }.value
-            if query == filter { rows = result }
+            if query == filter { rows = result; lastQuery=query; lastWrite=modified }
         } catch { self.error = error.localizedDescription }
     }
     func save() {
