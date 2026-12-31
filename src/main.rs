@@ -8,6 +8,7 @@ mod reports;
 mod store;
 mod stream;
 mod tls;
+mod tunnel;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -65,6 +66,9 @@ enum Command {
 pub struct Record {
     #[arg(long, default_value_t = 8877)]
     port: u16,
+    /// Shared grace period in milliseconds for active connections after stop.
+    #[arg(long, default_value_t=2000,value_parser=clap::value_parser!(u64).range(0..=120000))]
+    drain_ms: u64,
     /// Exact hostnames to inspect with explicit client trust. Other HTTPS is tunneled.
     #[arg(long, value_delimiter = ',')]
     inspect: Vec<String>,

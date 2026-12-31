@@ -244,6 +244,105 @@ class Record(unittest.TestCase):
         self.assertEqual(self.https(ca)[0],502)
         self.assertIn('upstream-error',str(self.read(p)))
 
+    def tunnel_pair(self):
+        import socket
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0))
+            listener.listen(1)
+            listener.settimeout(4)
+            conn=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=4)
+            self.addCleanup(conn.close)
+            conn.set_tunnel('127.0.0.1',listener.getsockname()[1])
+            conn.connect()
+            server,_=listener.accept()
+            self.addCleanup(server.close)
+            server.settimeout(4)
+            return conn.sock,server
+
+    def test_tunnel_drain(self):
+        import socket,time
+        p=self.start()
+        client,origin=self.tunnel_pair()
+        client.sendall(b'secret_marker')
+        client.shutdown(socket.SHUT_WR)
+        self.assertEqual(origin.recv(32),b'secret_marker')
+        self.assertEqual(origin.recv(1),b'')
+        p.send_signal(signal.SIGINT)
+        # Wait until the listener shuts down before the origin finishes.
+        limit=time.monotonic()+2
+        while time.monotonic()<limit:
+            try:
+                with socket.create_connection(('127.0.0.1',self.proxy),timeout=.2): pass
+            except ConnectionRefusedError:
+                break
+            time.sleep(.02)
+        else:
+            self.fail('accepted connections while draining')
+        time.sleep(.1)
+        origin.sendall(b'delayed')
+        origin.shutdown(socket.SHUT_WR)
+        self.assertEqual(client.recv(32),b'delayed')
+        self.assertEqual(client.recv(1),b'')
+        p.communicate(timeout=5)
+        self.assertEqual(p.returncode,0)
+        rows=self.read(p)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['coverage'],'tunnel')
+        self.assertEqual((rows[0]['request']['bytes'],rows[0]['response']['bytes']),(13,7))
+
+    def test_tunnel_deadline(self):
+        import time
+        p=self.start('--drain-ms','250')
+        for _ in range(37):
+            client,origin=self.tunnel_pair()
+            client.sendall(b'hello')
+            self.assertEqual(origin.recv(5),b'hello')
+            origin.sendall(b'goodbye')
+            self.assertEqual(client.recv(7),b'goodbye')
+        start=time.monotonic()
+        rows=self.read(p)
+        self.assertLess(time.monotonic()-start,5)
+        self.assertEqual(len(rows),37)
+        for row in rows:
+            self.assertEqual(row['coverage'],'tunnel-drain-timeout')
+            self.assertEqual((row['request']['bytes'],row['response']['bytes']),(5,7))
+            self.assertNotIn('tunnel_failure',row)
+
+    def test_interrupted_handshake_stage(self):
+        leaf=self.dir/'server.pem'
+        p=self.start('--inspect','127.0.0.1','--leaf-out',str(leaf),'--drain-ms','150')
+        c=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=4)
+        self.addCleanup(c.close)
+        c.set_tunnel('127.0.0.1',self.port)
+        c.connect()
+        rows=self.read(p)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['coverage'],'interrupted')
+        self.assertEqual(rows[0]['interrupted_at'],'client-handshake')
+        self.assertNotIn('tunnel_failure',rows[0])
+
+    def test_tunnel_reset(self):
+        import socket,struct
+        p=self.start()
+        client,origin=self.tunnel_pair()
+        client.sendall(b'hello')
+        self.assertEqual(origin.recv(5),b'hello')
+        origin.sendall(b'ack')
+        self.assertEqual(client.recv(3),b'ack')
+        origin.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))
+        origin.close()
+        try:
+            self.assertEqual(client.recv(1),b'')
+        except ConnectionResetError:
+            pass
+        rows=self.read(p)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['coverage'],'tunnel-error')
+        self.assertNotIn('interrupted_at',rows[0])
+        self.assertEqual(rows[0]['tunnel_failure'],{'side':'origin','operation':'read','kind':'reset',
+                                              'client_eof':False,'origin_eof':False})
+        self.assertEqual((rows[0]['request']['bytes'],rows[0]['response']['bytes']),(5,3))
+
     def test_passthrough(self):
         origin=self.local_tls()
         p=self.start()

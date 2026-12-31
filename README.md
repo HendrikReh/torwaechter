@@ -38,9 +38,15 @@ target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile custom \
   --tunnel-without-user-agent api.example.test
 ```
 
-This optional rule applies only to exact names also listed in `--inspect`. The proxy checks header presence before answering CONNECT and never needs the header value for routing. Header presence can vary between versions, and any client can supply the header. Use it only as a routing hint. A tunnel lets the client validate the origin directly. Its byte counts cannot confirm HTTP status, message delivery or content. Stopping the recorder while a tunnel is open can leave an `interrupted` record without final byte counts.
+This optional rule applies only to exact names also listed in `--inspect`. The proxy checks header presence before answering CONNECT and never needs the header value for routing. Header presence can vary between versions, and any client can supply the header. Use it only as a routing hint. A tunnel lets the client validate the origin directly. Its byte counts cannot confirm HTTP status, message delivery or content.
 
 The audit's `peer_closures` table counts all observed peer closures by the last data direction. `before-tls` means the tunnel closed before the proxy received any TLS bytes. These records have coverage `connect-closed-before-tls`. Closures after client bytes (`client-data`), server bytes (`server-data`) or subsequent client bytes (`client-reply`) remain in `tls_failures` as well. Avoid summing the two tables. A legacy peer closure with no progress data counts as `unknown`. No handshake bytes or error messages are saved for this diagnostic.
+
+### Stopping a session
+
+Restore client routing before stopping the proxy. On SIGINT or SIGTERM the recorder closes the listener, asks HTTP connections to finish pending exchanges and lets open tunnels drain concurrently. The default grace period is two seconds. Set `record --drain-ms 60000` for up to one minute, or use `0` for immediate shutdown. The maximum is 120000 ms. One deadline applies to all connections. Flushing the local recording store can take additional time. If a client reads proxy settings only at launch, restore its usual settings and quit it gracefully while the listener is still available. Reopen it after removing the temporary trust setting. This avoids leaving helpers pointed at a closed port.
+
+A completed opaque relay has coverage `tunnel`. A socket failure has coverage `tunnel-error` and the optional `tunnel_failure` object records the side, operation, error category and whether either side had already reached EOF. For a CONNECT interrupted before relay startup, see `interrupted_at` for the last setup stage. A redundant shutdown on a socket already disconnected after EOF is harmless. Active relays that exceed the shared deadline have coverage `tunnel-drain-timeout`. Other cancellations during relay use `tunnel-interrupted`. Byte counts include successful writes to each destination even on partial relays. They cannot establish HTTP status or delivery. Earlier versions could leave open tunnels as `interrupted` without final counts.
 
 ## Privacy and coverage
 

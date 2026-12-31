@@ -3,6 +3,7 @@ use crate::{
     policy::{Exchange, LIMIT, Policy, Profile, Side},
     store::{Store, now},
     tls,
+    tunnel::{self, Phase},
 };
 use anyhow::{Result, ensure};
 use http_body_util::{BodyExt, Empty, combinators::BoxBody};
@@ -31,6 +32,7 @@ use std::{
 };
 use tokio::{
     net::{TcpListener, TcpStream},
+    sync::watch,
     time::timeout,
 };
 use tokio_rustls::TlsAcceptor;
@@ -49,6 +51,7 @@ struct Proxy {
     tx: SyncSender<Exchange>,
     loss: Arc<AtomicU64>,
     port: u16,
+    phase: watch::Receiver<Phase>,
 }
 struct Pending {
     row: Mutex<Exchange>,
@@ -59,6 +62,9 @@ struct Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         let row = self.row.get_mut().unwrap_or_else(|e| e.into_inner());
+        if row.coverage != "interrupted" {
+            row.interrupted_at = None;
+        }
         row.duration_ms = self.start.elapsed().as_millis() as u64;
         if self.tx.try_send(std::mem::take(row)).is_err() {
             self.loss.fetch_add(1, Ordering::Relaxed);
@@ -160,6 +166,10 @@ fn strip(h: &mut HeaderMap) {
         h.remove(k);
     }
 }
+async fn draining(phase: &mut watch::Receiver<Phase>) {
+    let _ = phase.wait_for(|p| *p != Phase::Running).await;
+}
+
 impl Proxy {
     fn pending(&self, req: &Request<Incoming>, host: String) -> Arc<Pending> {
         let row = Exchange {
@@ -375,6 +385,7 @@ impl Proxy {
                 .any(|h| h.eq_ignore_ascii_case(a.host()));
         let mut upstream = None;
         if !inspect {
+            p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::OriginConnect);
             let Ok(Ok(stream)) =
                 timeout(Duration::from_secs(15), TcpStream::connect(a.as_str())).await
             else {
@@ -383,23 +394,20 @@ impl Proxy {
             };
             upstream = Some(stream);
         }
+        p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::ClientUpgrade);
         let upgrade = hyper::upgrade::on(&mut req);
         tokio::spawn(async move {
-            let Ok(stream) = upgrade.await else { return };
-            let mut io = TokioIo::new(stream);
-            if let Some(mut out) = upstream {
-                let counts = tokio::io::copy_bidirectional(&mut io, &mut out).await;
-                let mut r = p.row.lock().unwrap();
-                if let Ok((up, down)) = counts {
-                    r.coverage = "tunnel".into();
-                    r.request.bytes = up;
-                    r.response.bytes = down
-                } else {
-                    r.coverage = "tunnel-error".into()
-                }
+            let Ok(stream) = upgrade.await else {
+                p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::UpgradeFailed);
+                return;
+            };
+            let io = TokioIo::new(stream);
+            if let Some(out) = upstream {
+                tunnel::relay(io, out, &p.row, &self.phase).await;
                 return;
             }
             let Some(tls) = self.tls.clone() else { return };
+            p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::ClientHandshake);
             let handshake = tls.accept(tls::ObservedIo::new(io)).into_fallible();
             let stream = match timeout(Duration::from_secs(15), handshake).await {
                 Ok(Ok(stream)) => stream,
@@ -425,12 +433,19 @@ impl Proxy {
             };
             p.row.lock().unwrap().coverage = "tls-established".into();
             drop(p);
+            let mut phase = self.phase.clone();
             let svc = service_fn(move |req| self.clone().forward(req, Some(a.clone())));
-            if Builder::new(TokioExecutor::new())
-                .serve_connection_with_upgrades(TokioIo::new(stream), svc)
-                .await
-                .is_err()
-            {
+            let builder = Builder::new(TokioExecutor::new());
+            let conn = builder.serve_connection_with_upgrades(TokioIo::new(stream), svc);
+            tokio::pin!(conn);
+            let result = tokio::select! {
+                result = &mut conn => result,
+                _ = draining(&mut phase) => {
+                    conn.as_mut().graceful_shutdown();
+                    conn.await
+                }
+            };
+            if result.is_err() {
                 eprintln!("inspected connection ended with protocol error")
             }
         });
@@ -527,7 +542,9 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", cfg.port)).await?;
         let port = listener.local_addr()?.port();
         let connector = connector(cfg.upstream_ca)?;
+        let (shutdown, phase) = watch::channel(Phase::Running);
         let proxy = Proxy {
+            phase,
             schema,
             client: Client::builder(TokioExecutor::new()).build(connector),
             session: session.clone(),
@@ -553,17 +570,36 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
             let (socket, _) = conn?;
             let proxy = proxy.clone();
             tokio::spawn(async move {
+                let mut phase = proxy.phase.clone();
                 let svc = service_fn(move |req| proxy.clone().route(req));
-                let result = hyper::server::conn::http1::Builder::new()
+                let conn = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::new())
                     .header_read_timeout(Duration::from_secs(30))
                     .serve_connection(TokioIo::new(socket), svc)
-                    .with_upgrades()
-                    .await;
+                    .with_upgrades();
+                tokio::pin!(conn);
+                let result = tokio::select! {
+                    result = &mut conn => result,
+                    _ = draining(&mut phase) => {
+                        conn.as_mut().graceful_shutdown();
+                        conn.await
+                    }
+                };
                 if result.is_err() {
                     eprintln!("client connection ended with protocol error")
                 }
             });
+        }
+        // Each live connection holds a receiver, including upgraded tunnels.
+        // Stop accepting first, then let all peers share one drain budget.
+        drop(listener);
+        drop(proxy);
+        shutdown.send_replace(Phase::Draining);
+        if timeout(Duration::from_millis(cfg.drain_ms), shutdown.closed())
+            .await
+            .is_err()
+        {
+            shutdown.send_replace(Phase::Expired);
         }
         Ok::<(), anyhow::Error>(())
     });
