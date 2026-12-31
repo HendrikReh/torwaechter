@@ -315,7 +315,7 @@ struct RecordSetupSheet: View {
                 Spacer()
                 Button("Cancel") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
-                Button("Start & Open Terminal", systemImage: "terminal") {
+                Button("Start & Run Terminal", systemImage: "terminal") {
                     isPresented = false
                     model.start(openTerminalOnReady: true)
                 }

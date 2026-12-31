@@ -225,6 +225,8 @@ struct Dashboard: View {
                         ExchangesTableView(model: model)
                     case .compare:
                         CompareView(model: model)
+                    case .terminal:
+                        ScopedTerminalView(model: model, terminal: model.terminal)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -270,13 +272,19 @@ struct Dashboard: View {
                                 }
                                 .controlSize(.small)
                                 .fixedSize()
-                                Button("Open Scoped Terminal", systemImage: "terminal") {
+                                Button("Run in Scoped Terminal", systemImage: "terminal") {
+                                    model.runInScopedTerminal()
+                                }
+                                .controlSize(.small)
+                                .fixedSize()
+                                Button("Terminal.app", systemImage: "arrow.up.forward.app") {
                                     if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
                                         model.error = err
                                     }
                                 }
                                 .controlSize(.small)
                                 .fixedSize()
+                                .help("Open in external macOS Terminal.app")
                             }
                             Spacer()
                         }

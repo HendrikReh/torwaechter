@@ -919,6 +919,7 @@ enum ViewMode: String, CaseIterable, Sendable, Identifiable {
     case visualize
     case exchanges
     case compare
+    case terminal
 
     var id: String { rawValue }
 
@@ -927,6 +928,7 @@ enum ViewMode: String, CaseIterable, Sendable, Identifiable {
         case .visualize: "Visualize"
         case .exchanges: "Exchanges"
         case .compare: "Compare"
+        case .terminal: "Terminal"
         }
     }
 
@@ -935,6 +937,7 @@ enum ViewMode: String, CaseIterable, Sendable, Identifiable {
         case .visualize: "chart.bar.xaxis"
         case .exchanges: "list.bullet.rectangle"
         case .compare: "arrow.left.arrow.right"
+        case .terminal: "terminal"
         }
     }
 }
@@ -1099,6 +1102,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
     }
 
+    let terminal = ScopedTerminalSession()
     private var child: Process?
     private var reading = false
     private var lastQueryKey: String?
@@ -1310,9 +1314,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
                 running = true
                 if openTerminalOnStart {
                     openTerminalOnStart = false
-                    if let err = ScopedLauncher.openScopedTerminal(command: scopedLaunchCommand) {
-                        error = err
-                    }
+                    runInScopedTerminal()
                 }
             }
             return
@@ -1362,7 +1364,13 @@ enum AppearanceMode: String, CaseIterable, Sendable {
         if child?.isRunning == true { child?.interrupt() }
     }
 
+    func runInScopedTerminal() {
+        viewMode = .terminal
+        terminal.run(command: scopedLaunchCommand)
+    }
+
     func shutdown() {
+        terminal.stop()
         stop()
         child?.waitUntilExit()
         clearPublicRoot()

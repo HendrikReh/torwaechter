@@ -704,4 +704,33 @@ enum SyntheticFixtures {
         #expect(rep != nil)
         #expect((rep?.pixelsWide ?? 0) >= 1040)
     }
+
+    // Render ScopedTerminalView in Light & Dark modes
+    let term = ScopedTerminalSession()
+    term.lastCommand = "HTTP_PROXY=http://127.0.0.1:8877 HTTPS_PROXY=http://127.0.0.1:8877 claude"
+    term.output = "$ HTTP_PROXY=http://127.0.0.1:8877 claude\nConnected through loopback proxy.\n"
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let rep = renderOffscreen(
+            ScopedTerminalView(model: model, terminal: term).frame(width: 780, height: 520),
+            size: CGSize(width: 780, height: 520),
+            colorScheme: scheme
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 780)
+    }
+}
+
+@MainActor @Test func scopedTerminalANSIStrippingAndPTYExecution() async {
+    let raw = "\u{001B}[32mhello\u{001B}[0m \u{001B}]0;title\u{0007}world\r\n"
+    #expect(ScopedTerminalSession.stripANSI(raw) == "hello world\n")
+
+    let term = ScopedTerminalSession()
+    term.run(command: "HTTP_PROXY=http://127.0.0.1:8877 /bin/sh -c 'echo scoped_pty_ok:$HTTP_PROXY'")
+    let deadline = Date().addingTimeInterval(5)
+    while term.isRunning && Date() < deadline {
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(!term.isRunning)
+    #expect(term.exitCode == 0)
+    #expect(term.output.contains("scoped_pty_ok:http://127.0.0.1:8877"))
 }
