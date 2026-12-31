@@ -1076,6 +1076,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
     @Published var inflight: InFlightSnapshot?
     @Published var directSockets: DirectSocketSummary?
     @Published var viewMode: ViewMode = .visualize
+    @Published var showTerminalDrawer: Bool = false
     @Published var selectedApp: String?
     @Published var running = false
     @Published var paused = false
@@ -1365,7 +1366,9 @@ enum AppearanceMode: String, CaseIterable, Sendable {
     }
 
     func runInScopedTerminal() {
-        viewMode = .terminal
+        if viewMode != .terminal {
+            showTerminalDrawer = true
+        }
         terminal.run(command: scopedLaunchCommand)
     }
 

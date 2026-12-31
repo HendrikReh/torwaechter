@@ -705,7 +705,7 @@ enum SyntheticFixtures {
         #expect((rep?.pixelsWide ?? 0) >= 1040)
     }
 
-    // Render ScopedTerminalView in Light & Dark modes
+    // Render ScopedTerminalView (full tab & compact split drawer) in Light & Dark modes
     let term = ScopedTerminalSession()
     term.lastCommand = "HTTP_PROXY=http://127.0.0.1:8877 HTTPS_PROXY=http://127.0.0.1:8877 claude"
     term.output = "$ HTTP_PROXY=http://127.0.0.1:8877 claude\nConnected through loopback proxy.\n"
@@ -717,6 +717,15 @@ enum SyntheticFixtures {
         )
         #expect(rep != nil)
         #expect((rep?.pixelsWide ?? 0) >= 780)
+
+        let compactRep = renderOffscreen(
+            ScopedTerminalView(model: model, terminal: term, compact: true, onExpandToTab: {}, onClose: {})
+                .frame(width: 780, height: 220),
+            size: CGSize(width: 780, height: 220),
+            colorScheme: scheme
+        )
+        #expect(compactRep != nil)
+        #expect((compactRep?.pixelsWide ?? 0) >= 780)
     }
 }
 

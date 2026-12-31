@@ -214,19 +214,30 @@ struct Dashboard: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
 
-                // Active Center View Mode
+                // Active Center View Mode (with optional resizable bottom Scoped Terminal drawer)
                 Group {
-                    switch model.viewMode {
-                    case .visualize:
-                        VisualizeView(model: model) {
-                            openRecordSetup()
-                        }
-                    case .exchanges:
-                        ExchangesTableView(model: model)
-                    case .compare:
-                        CompareView(model: model)
-                    case .terminal:
+                    if model.viewMode == .terminal {
                         ScopedTerminalView(model: model, terminal: model.terminal)
+                    } else if model.showTerminalDrawer {
+                        VSplitView {
+                            activePrimaryCenterView
+                                .frame(minHeight: 240, maxHeight: .infinity)
+                            ScopedTerminalView(
+                                model: model,
+                                terminal: model.terminal,
+                                compact: true,
+                                onExpandToTab: {
+                                    model.showTerminalDrawer = false
+                                    model.viewMode = .terminal
+                                },
+                                onClose: {
+                                    model.showTerminalDrawer = false
+                                }
+                            )
+                            .frame(minHeight: 150, idealHeight: 210, maxHeight: 380)
+                        }
+                    } else {
+                        activePrimaryCenterView
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -320,6 +331,19 @@ struct Dashboard: View {
                 model.paused.toggle()
             }
             Button("Audit and compare", systemImage: "chart.bar.doc.horizontal") { openWindow(id: "reports") }
+            Button(
+                model.showTerminalDrawer ? "Hide Terminal Drawer" : "Terminal Drawer",
+                systemImage: "rectangle.bottomthird.inset.filled"
+            ) {
+                if model.viewMode == .terminal {
+                    model.viewMode = .visualize
+                    model.showTerminalDrawer = true
+                } else {
+                    model.showTerminalDrawer.toggle()
+                }
+            }
+            .keyboardShortcut("j")
+            .help("Toggle split Scoped Terminal drawer underneath the active view (⌘J)")
             Button("Detach inspector", systemImage: "macwindow.on.rectangle") { openWindow(id: "detail") }
             Button(
                 colorScheme == .dark ? "Light theme" : "Dark theme",
@@ -338,6 +362,22 @@ struct Dashboard: View {
                 await model.reload()
                 try? await Task.sleep(for: .seconds(2))
             }
+        }
+    }
+
+    @ViewBuilder
+    private var activePrimaryCenterView: some View {
+        switch model.viewMode {
+        case .visualize:
+            VisualizeView(model: model) {
+                openRecordSetup()
+            }
+        case .exchanges:
+            ExchangesTableView(model: model)
+        case .compare:
+            CompareView(model: model)
+        case .terminal:
+            ScopedTerminalView(model: model, terminal: model.terminal)
         }
     }
 

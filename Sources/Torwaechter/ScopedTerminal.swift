@@ -234,6 +234,9 @@ import SwiftUI
 struct ScopedTerminalView: View {
     @ObservedObject var model: Recorder
     @ObservedObject var terminal: ScopedTerminalSession
+    var compact: Bool = false
+    var onExpandToTab: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
     @State private var inputLine = ""
     @State private var copiedOutput = false
 
@@ -243,7 +246,7 @@ struct ScopedTerminalView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             // Controls Header
             HStack(spacing: 8) {
                 Circle()
@@ -251,15 +254,15 @@ struct ScopedTerminalView: View {
                     .frame(width: 8, height: 8)
 
                 if terminal.isRunning, let pid = terminal.childPID {
-                    Text("Running (PID \(pid))")
+                    Text(compact ? "Scoped Terminal · PID \(pid)" : "Running (PID \(pid))")
                         .font(.caption.bold())
                         .monospacedDigit()
                 } else if let code = terminal.exitCode {
-                    Text("Exited (\(code))")
+                    Text(compact ? "Scoped Terminal · Exited (\(code))" : "Exited (\(code))")
                         .font(.caption.bold())
                         .foregroundStyle(code == 0 ? Color.secondary : Color.orange)
                 } else {
-                    Text("Scoped Terminal Idle")
+                    Text("Scoped Terminal")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                 }
@@ -276,7 +279,7 @@ struct ScopedTerminalView: View {
                     }
                     .controlSize(.small)
                 } else {
-                    Button("Run Scoped Command", systemImage: "play.fill") {
+                    Button(compact ? "Run" : "Run Scoped Command", systemImage: "play.fill") {
                         model.runInScopedTerminal()
                     }
                     .controlSize(.small)
@@ -285,7 +288,7 @@ struct ScopedTerminalView: View {
                     .help(model.running ? "Launch the scoped target inside this terminal." : "Start recording first to launch a scoped session.")
                 }
 
-                Button(copiedOutput ? "Copied" : "Copy Output", systemImage: copiedOutput ? "checkmark" : "doc.on.doc") {
+                Button(copiedOutput ? "Copied" : (compact ? "Copy" : "Copy Output"), systemImage: copiedOutput ? "checkmark" : "doc.on.doc") {
                     terminal.copyOutput()
                     copiedOutput = true
                 }
@@ -299,30 +302,58 @@ struct ScopedTerminalView: View {
                 .controlSize(.small)
                 .disabled(terminal.output.isEmpty)
 
-                Button("External Terminal", systemImage: "arrow.up.forward.app") {
-                    if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
-                        terminal.launchError = err
+                if !compact {
+                    Button("External Terminal", systemImage: "arrow.up.forward.app") {
+                        if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
+                            terminal.launchError = err
+                        }
                     }
+                    .controlSize(.small)
+                    .disabled(!model.running)
+                    .help("Open in macOS Terminal.app (best for full-screen interactive TUIs).")
                 }
-                .controlSize(.small)
-                .disabled(!model.running)
-                .help("Open in macOS Terminal.app (best for full-screen interactive TUIs).")
+
+                if let onExpandToTab {
+                    Button {
+                        onExpandToTab()
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Open full Terminal tab")
+                    .accessibilityLabel("Expand to Terminal tab")
+                }
+
+                if let onClose {
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Hide terminal drawer")
+                    .accessibilityLabel("Hide terminal drawer")
+                }
             }
 
-            // Command preview strip
-            Text(activeCommand)
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .textSelection(.enabled)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-                )
+            // Command preview strip (full tab only, keeps drawer compact)
+            if !compact {
+                Text(activeCommand)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
+                    )
+            }
 
             if !terminal.launchError.isEmpty {
                 Text(terminal.launchError)
@@ -376,8 +407,8 @@ struct ScopedTerminalView: View {
                     .disabled(!terminal.isRunning)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, compact ? 12 : 14)
+        .padding(.vertical, compact ? 8 : 10)
     }
 
     private func submitInput() {
