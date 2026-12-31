@@ -42,7 +42,7 @@ impl Filter {
                     )
                 }
                 "method" | "host" | "path" | "coverage" | "protocol" | "privacy.category"
-                | "session" | "text" => {
+                | "session" | "app" | "process" | "text" => {
                     ensure!(
                         matches!(op, "==" | "!=" | "endswith" | "contains")
                             || (field == "text" && op == "matches" && !value.is_empty()),
@@ -108,6 +108,8 @@ impl Filter {
                     "protocol" => &r.protocol,
                     "coverage" => &r.coverage,
                     "session" => &r.session,
+                    "app" => r.client.as_ref().map_or("", |c| c.app.as_str()),
+                    "process" => r.client.as_ref().map_or("", |c| c.process.as_str()),
                     _ => {
                         text = serde_json::to_string(r).unwrap_or_default();
                         &text
@@ -138,4 +140,47 @@ fn compound() {
     );
     assert!(!Filter::parse("response.status >= 400").unwrap().matches(&r));
     assert!(Filter::parse("host > 1").is_err());
+}
+
+#[test]
+fn client_app_and_process_filters() {
+    use crate::policy::ClientInfo;
+
+    let claude = Exchange {
+        client: Some(ClientInfo {
+            app: "Claude Code".into(),
+            process: "claude".into(),
+            pid: 4242,
+        }),
+        ..Default::default()
+    };
+    let unknown = Exchange::default();
+
+    assert!(
+        Filter::parse("app == \"Claude Code\"")
+            .unwrap()
+            .matches(&claude)
+    );
+    assert!(Filter::parse("app contains code").unwrap().matches(&claude));
+    assert!(Filter::parse("app endswith CODE").unwrap().matches(&claude));
+    assert!(Filter::parse("app != Safari").unwrap().matches(&claude));
+    assert!(Filter::parse("process == CLAUDE").unwrap().matches(&claude));
+    assert!(
+        Filter::parse("process contains lau and app != Safari")
+            .unwrap()
+            .matches(&claude)
+    );
+    assert!(
+        !Filter::parse("app == \"Claude Code\"")
+            .unwrap()
+            .matches(&unknown)
+    );
+    assert!(Filter::parse("app == \"\"").unwrap().matches(&unknown));
+    assert!(
+        Filter::parse("process != claude")
+            .unwrap()
+            .matches(&unknown)
+    );
+    assert!(Filter::parse("app > 1").is_err());
+    assert!(Filter::parse("process matches claude").is_err());
 }

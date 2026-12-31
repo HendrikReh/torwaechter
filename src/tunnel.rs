@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{self, ErrorKind},
     pin::Pin,
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
 };
 use tokio::{
@@ -84,16 +87,18 @@ struct Endpoint<T> {
     stream: T,
     side: Side,
     written: u64,
+    live_bytes: Option<Arc<AtomicU64>>,
     eof: bool,
     failure: Option<Failure>,
 }
 
 impl<T> Endpoint<T> {
-    fn new(stream: T, side: Side) -> Self {
+    fn new(stream: T, side: Side, live_bytes: Option<Arc<AtomicU64>>) -> Self {
         Self {
             stream,
             side,
             written: 0,
+            live_bytes,
             eof: false,
             failure: None,
         }
@@ -151,6 +156,9 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Endpoint<T> {
         let result = Pin::new(&mut self.stream).poll_write(cx, buf);
         if let Poll::Ready(Ok(n)) = result {
             self.written += n as u64;
+            if let Some(counter) = &self.live_bytes {
+                counter.fetch_add(n as u64, Ordering::Relaxed);
+            }
         }
         self.observe(Operation::Write, result)
     }
@@ -226,10 +234,15 @@ pub async fn relay(
     origin: impl AsyncRead + AsyncWrite + Unpin,
     row: &Mutex<Exchange>,
     phase: &watch::Receiver<Phase>,
+    live: Option<(Arc<AtomicU64>, Arc<AtomicU64>)>,
 ) {
+    let (live_outbound, live_inbound) = match live {
+        Some((out, inp)) => (Some(out), Some(inp)),
+        None => (None, None),
+    };
     let mut transfer = Transfer {
-        client: Endpoint::new(client, Side::Client),
-        origin: Endpoint::new(origin, Side::Origin),
+        client: Endpoint::new(client, Side::Client, live_inbound),
+        origin: Endpoint::new(origin, Side::Origin, live_outbound),
         row,
         phase,
         outcome: None,
@@ -315,7 +328,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_redundant_shutdown_is_idempotent() {
-        let mut endpoint = Endpoint::new(Disconnect(ErrorKind::NotConnected), Side::Origin);
+        let mut endpoint = Endpoint::new(Disconnect(ErrorKind::NotConnected), Side::Origin, None);
         endpoint.eof = true;
         endpoint.shutdown().await.unwrap();
         assert!(endpoint.failure.is_none());
@@ -327,12 +340,12 @@ mod tests {
             endpoint.failure.unwrap().operation,
             Operation::Write
         ));
-        let mut open = Endpoint::new(Disconnect(ErrorKind::NotConnected), Side::Client);
+        let mut open = Endpoint::new(Disconnect(ErrorKind::NotConnected), Side::Client, None);
         assert_eq!(
             open.shutdown().await.unwrap_err().kind(),
             ErrorKind::NotConnected
         );
-        let mut reset = Endpoint::new(Disconnect(ErrorKind::ConnectionReset), Side::Client);
+        let mut reset = Endpoint::new(Disconnect(ErrorKind::ConnectionReset), Side::Client, None);
         reset.eof = true;
         assert_eq!(
             reset.shutdown().await.unwrap_err().kind(),

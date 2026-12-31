@@ -24,6 +24,13 @@ pub struct Policy {
     pub include: Vec<String>,
 }
 
+#[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ClientInfo {
+    pub app: String,
+    pub process: String,
+    pub pid: u32,
+}
+
 #[derive(Default, Serialize, Deserialize, Debug, Clone)]
 pub struct Exchange {
     pub session: String,
@@ -37,6 +44,8 @@ pub struct Exchange {
     pub protocol: String,
     pub status: u16,
     pub coverage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<ClientInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_failure: Option<crate::tls::Failure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

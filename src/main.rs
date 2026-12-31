@@ -3,9 +3,11 @@ mod filter;
 mod payload;
 mod plugin;
 mod policy;
+mod proc;
 mod proxy;
 mod reports;
 mod settle;
+mod stats;
 mod store;
 mod stream;
 mod tls;
@@ -58,6 +60,19 @@ enum Command {
         #[arg(long, default_value = "")]
         filter: String,
     },
+    /// Aggregate traffic statistics across all matching records as JSON.
+    Stats {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long, default_value = "")]
+        filter: String,
+        #[arg(long, default_value_t = 5000)]
+        bucket_ms: u64,
+        #[arg(long)]
+        rules: Option<PathBuf>,
+    },
     /// Permanently remove a recording session.
     Delete {
         session: String,
@@ -95,6 +110,9 @@ pub struct Record {
     days: u32,
     #[arg(long,default_value_t=10000,value_parser=clap::value_parser!(u64).range(1..=10000000))]
     quota_mb: u64,
+    /// Emit periodic JSON progress lines on stdout for active in-flight traffic.
+    #[arg(long, default_value_t = false)]
+    live_progress: bool,
     #[command(flatten)]
     policy: policy::Policy,
 }
@@ -137,6 +155,23 @@ fn main() -> Result<()> {
                 Ok(())
             })?
         }
+        Command::Stats {
+            session,
+            app,
+            filter,
+            bucket_ms,
+            rules,
+        } => println!(
+            "{}",
+            serde_json::to_string_pretty(&stats::report(
+                &db,
+                session.as_deref(),
+                app.as_deref(),
+                &filter,
+                bucket_ms,
+                rules.as_deref()
+            )?)?
+        ),
         Command::Delete { session } => println!("Removed {} records", db.delete(&session)?),
     }
     Ok(())

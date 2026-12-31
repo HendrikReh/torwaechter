@@ -499,4 +499,134 @@ class Record(unittest.TestCase):
         c.close()
         self.assertEqual(len(self.read(p)),1)
 
+    def test_client_attribution(self):
+        import socket
+        p=self.start()
+        c=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=5)
+        c.request('GET',f'http://127.0.0.1:{self.port}/whoami')
+        self.assertEqual(c.getresponse().read(),b'/whoami')
+        c.close()
+        client,origin=self.tunnel_pair()
+        client.sendall(b'ping')
+        self.assertEqual(origin.recv(4),b'ping')
+        client.shutdown(socket.SHUT_WR)
+        self.assertEqual(origin.recv(1),b'')
+        origin.shutdown(socket.SHUT_WR)
+        self.assertEqual(client.recv(1),b'')
+        rows=self.read(p)
+        self.assertEqual(len(rows),2)
+        for row in rows:
+            self.assertIn('client',row,row)
+            self.assertEqual(row['client']['pid'],os.getpid())
+            self.assertTrue(row['client']['process'])
+            self.assertTrue(row['client']['app'])
+        app=rows[0]['client']['app']
+        proc=rows[0]['client']['process']
+        matched=subprocess.check_output(self.cli+['list','--filter',f'app == "{app}" and process == "{proc}"'],env=self.env,text=True)
+        self.assertEqual(len(matched.splitlines()),2)
+        unmatched=subprocess.check_output(self.cli+['list','--filter','app == "nonexistent-app"'],env=self.env,text=True)
+        self.assertEqual(unmatched.strip(),'')
+
+    def test_stats(self):
+        import socket
+        p=self.start()
+        c=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=5)
+        payload=json.dumps({'ok':True,'pad':'x'*40}).encode()
+        c.request('POST',f'http://127.0.0.1:{self.port}/stats-post',payload,{'Content-Type':'application/json'})
+        self.assertEqual(c.getresponse().read(),payload)
+        c.request('GET',f'http://127.0.0.1:{self.port}/stats-get')
+        self.assertEqual(c.getresponse().read(),b'/stats-get')
+        c.close()
+        client,origin=self.tunnel_pair()
+        client.sendall(b'hello-world')
+        self.assertEqual(origin.recv(11),b'hello-world')
+        origin.sendall(b'replies')
+        self.assertEqual(client.recv(7),b'replies')
+        client.shutdown(socket.SHUT_WR)
+        self.assertEqual(origin.recv(1),b'')
+        origin.shutdown(socket.SHUT_WR)
+        self.assertEqual(client.recv(1),b'')
+        rows=self.read(p)
+        self.assertEqual(len(rows),3)
+        app=rows[0]['client']['app']
+        proc=rows[0]['client']['process']
+        stats=json.loads(subprocess.check_output(self.cli+['stats','--bucket-ms','5000'],env=self.env,text=True))
+        expected_out=len(payload)+11
+        expected_in=len(payload)+len(b'/stats-get')+7
+        self.assertEqual(stats['records'],3)
+        self.assertEqual(stats['outbound_bytes'],expected_out)
+        self.assertEqual(stats['inbound_bytes'],expected_in)
+        self.assertEqual(stats['inspected_outbound_bytes'],len(payload))
+        self.assertEqual(stats['inspected_inbound_bytes'],len(payload)+len(b'/stats-get'))
+        self.assertEqual(stats['tunnel_outbound_bytes'],11)
+        self.assertEqual(stats['tunnel_inbound_bytes'],7)
+        self.assertEqual(len(stats['hosts']),1)
+        host=stats['hosts'][0]
+        self.assertEqual(host['host'],'127.0.0.1')
+        self.assertEqual(host['category'],'other')
+        self.assertEqual(host['requests'],3)
+        self.assertEqual(host['inspected_requests'],2)
+        self.assertEqual(host['tunnel_requests'],1)
+        self.assertEqual(host['outbound_bytes'],expected_out)
+        self.assertEqual(host['inbound_bytes'],expected_in)
+        self.assertEqual(len(stats['apps']),1)
+        self.assertEqual(stats['apps'][0]['app'],app)
+        self.assertIn(proc,stats['apps'][0]['processes'])
+        self.assertGreaterEqual(len(stats['timeline']),1)
+        self.assertEqual(sum(b['requests'] for b in stats['timeline']),3)
+        self.assertEqual(sum(b['outbound_bytes'] for b in stats['timeline']),expected_out)
+        self.assertEqual(sum(b['inbound_bytes'] for b in stats['timeline']),expected_in)
+        filtered=json.loads(subprocess.check_output(self.cli+['stats','--app',app],env=self.env,text=True))
+        self.assertEqual(filtered['records'],3)
+        empty=json.loads(subprocess.check_output(self.cli+['stats','--app','no-such-app'],env=self.env,text=True))
+        self.assertEqual(empty['records'],0)
+
+    def test_live_progress(self):
+        import select,socket
+        p=self.start('--live-progress')
+        client,origin=self.tunnel_pair()
+        client.sendall(b'a'*256)
+        got=b''
+        while len(got)<256:
+            chunk=origin.recv(256-len(got))
+            self.assertTrue(chunk)
+            got+=chunk
+        origin.sendall(b'b'*512)
+        got=b''
+        while len(got)<512:
+            chunk=client.recv(512-len(got))
+            self.assertTrue(chunk)
+            got+=chunk
+        active_event=None
+        for _ in range(4):
+            ready,_,_=select.select([p.stdout],[],[],3)
+            self.assertTrue(ready,'expected inflight JSON line on stdout')
+            event=json.loads(p.stdout.readline())
+            if 'inflight' in event and event['inflight']['active']>=1:
+                active_event=event['inflight']
+                if active_event['outbound_bytes']>=256 and active_event['inbound_bytes']>=512:
+                    break
+        self.assertIsNotNone(active_event)
+        self.assertEqual(active_event['active'],1)
+        self.assertEqual(active_event['outbound_bytes'],256)
+        self.assertEqual(active_event['inbound_bytes'],512)
+        self.assertEqual(len(active_event['hosts']),1)
+        self.assertEqual(active_event['hosts'][0]['host'],'127.0.0.1')
+        self.assertTrue(active_event['hosts'][0]['tunnel'])
+        client.shutdown(socket.SHUT_WR)
+        self.assertEqual(origin.recv(1),b'')
+        origin.shutdown(socket.SHUT_WR)
+        self.assertEqual(client.recv(1),b'')
+        idle_event=None
+        for _ in range(4):
+            ready,_,_=select.select([p.stdout],[],[],3)
+            self.assertTrue(ready,'expected idle inflight JSON line after tunnel close')
+            event=json.loads(p.stdout.readline())
+            if 'inflight' in event and event['inflight']['active']==0:
+                idle_event=event['inflight']
+                break
+        self.assertIsNotNone(idle_event)
+        self.assertEqual(idle_event['hosts'],[])
+        self.stop(p)
+
 if __name__ == '__main__': unittest.main()

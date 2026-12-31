@@ -69,12 +69,15 @@ pub fn findings(r: &Exchange, rules: &[Rule]) -> Vec<Value> {
         result
     }).collect()
 }
+pub fn load_rules(extra: Option<&Path>) -> Result<Vec<Rule>> {
+    let Some(path) = extra else {
+        return Ok(Vec::new());
+    };
+    ensure!(path.metadata()?.len() < 1024 * 1024, "rules file too large");
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
 pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result<Value> {
-    let mut additional = Vec::<Rule>::new();
-    if let Some(path) = extra {
-        ensure!(path.metadata()?.len() < 1024 * 1024, "rules file too large");
-        additional = serde_json::from_slice(&std::fs::read(path)?)?;
-    }
+    let additional = load_rules(extra)?;
     let mut counts = BTreeMap::new();
     let mut findings_list = vec![];
     let mut matches = 0u64;
@@ -194,6 +197,83 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(findings(&r, &BUILTIN).len(), n);
+        }
+    }
+    #[test]
+    fn claude_code_routes() {
+        for (host, path, method, category, label) in [
+            (
+                "api.anthropic.com:443",
+                "/v1/messages",
+                "POST",
+                "api",
+                "Anthropic Messages API",
+            ),
+            (
+                "api.anthropic.com",
+                "/v1/messages/count_tokens",
+                "POST",
+                "api",
+                "Anthropic Messages API",
+            ),
+            (
+                "api.anthropic.com",
+                "/v1/models",
+                "GET",
+                "api",
+                "Anthropic Models API",
+            ),
+            (
+                "api.anthropic.com",
+                "/api/event_logging/batch",
+                "POST",
+                "telemetry",
+                "Anthropic event logging",
+            ),
+            (
+                "statsig.anthropic.com:443",
+                "/v1/initialize",
+                "POST",
+                "configuration",
+                "Statsig feature gates",
+            ),
+            (
+                "o1158394.ingest.sentry.io",
+                "/api/4508/envelope/",
+                "POST",
+                "error-reporting",
+                "Sentry error reporting",
+            ),
+        ] {
+            let r = Exchange {
+                host: host.into(),
+                path: path.into(),
+                method: method.into(),
+                ..Default::default()
+            };
+            let matches = findings(&r, &BUILTIN);
+            assert_eq!(matches.len(), 1, "expected match for {host}{path}");
+            assert_eq!(matches[0]["category"], json!(category));
+            assert_eq!(matches[0]["inference"], json!(label));
+        }
+        // Wrong methods or CONNECT tunnels without path should not match.
+        for (host, path, method) in [
+            ("api.anthropic.com", "/v1/messages", "GET"),
+            ("api.anthropic.com", "/v1/models", "POST"),
+            ("api.anthropic.com", "/api/event_logging", "GET"),
+            ("o1158394.ingest.sentry.io", "/api/4508/envelope/", "GET"),
+            ("statsig.anthropic.com:443", "", "CONNECT"),
+        ] {
+            let r = Exchange {
+                host: host.into(),
+                path: path.into(),
+                method: method.into(),
+                ..Default::default()
+            };
+            assert!(
+                findings(&r, &BUILTIN).is_empty(),
+                "unexpected match for {method} {host}{path}"
+            );
         }
     }
 }

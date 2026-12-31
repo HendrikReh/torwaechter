@@ -107,6 +107,7 @@ fn archive(path: &Path, new: bool) -> Result<Store> {
 }
 fn sanitized(mut r: Exchange, keep: bool) -> Exchange {
     r.session = "export".into();
+    r.client = None;
     r.request = Side {
         bytes: r.request.bytes,
         ..Default::default()
@@ -353,4 +354,26 @@ pub fn import(db: &mut Store, path: &Path, format: Format) -> Result<String> {
 fn hostile_text() {
     assert_eq!(escape("<script>"), "&lt;script&gt;");
     assert_eq!(safe_cell("=1+1"), "'=1+1");
+}
+
+#[test]
+fn sanitized_strips_client_metadata() {
+    use crate::policy::ClientInfo;
+    let source = Exchange {
+        session: "priv".into(),
+        host: "api.anthropic.com:443".into(),
+        path: "/v1/messages".into(),
+        client: Some(ClientInfo {
+            app: "Claude Code".into(),
+            process: "claude".into(),
+            pid: 9876,
+        }),
+        ..Default::default()
+    };
+    let public = sanitized(source.clone(), true);
+    assert!(public.client.is_none());
+    let serialized = serde_json::to_string(&public).unwrap();
+    assert!(!serialized.contains("client"));
+    assert!(!serialized.contains("9876"));
+    assert!(!serialized.contains("Claude Code"));
 }

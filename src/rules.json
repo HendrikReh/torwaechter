@@ -41,5 +41,39 @@
     "category": "configuration",
     "host": "api.anthropic.com",
     "prefix": "/api/eval"
+  },
+  {
+    "label": "Anthropic Messages API",
+    "category": "api",
+    "host": "api.anthropic.com",
+    "prefix": "/v1/messages",
+    "method": "POST"
+  },
+  {
+    "label": "Anthropic Models API",
+    "category": "api",
+    "host": "api.anthropic.com",
+    "prefix": "/v1/models",
+    "method": "GET"
+  },
+  {
+    "label": "Anthropic event logging",
+    "category": "telemetry",
+    "host": "api.anthropic.com",
+    "prefix": "/api/event_logging",
+    "method": "POST"
+  },
+  {
+    "label": "Statsig feature gates",
+    "category": "configuration",
+    "host": "statsig.anthropic.com",
+    "prefix": "/"
+  },
+  {
+    "label": "Sentry error reporting",
+    "category": "error-reporting",
+    "host": "o1158394.ingest.sentry.io",
+    "prefix": "/api/",
+    "method": "POST"
   }
 ]

@@ -1,6 +1,6 @@
 use crate::{
     Record,
-    policy::{Exchange, LIMIT, Policy, Profile, Side},
+    policy::{ClientInfo, Exchange, LIMIT, Policy, Profile, Side},
     store::{Store, now},
     tls,
     tunnel::{self, Phase},
@@ -19,7 +19,9 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     server::conn::auto::Builder,
 };
+use serde::Serialize;
 use std::{
+    collections::{BTreeMap, HashMap},
     convert::Infallible,
     pin::Pin,
     sync::{
@@ -39,6 +41,118 @@ use tokio_rustls::TlsAcceptor;
 
 type Wire = BoxBody<Bytes, hyper::Error>;
 type Reply = Result<Response<Wire>, Infallible>;
+
+#[derive(Clone, Default)]
+struct InFlightRegistry {
+    next_id: Arc<AtomicU64>,
+    entries: Arc<Mutex<HashMap<u64, Arc<InFlightEntry>>>>,
+}
+
+struct InFlightEntry {
+    host: String,
+    tunnel: bool,
+    outbound_bytes: Arc<AtomicU64>,
+    inbound_bytes: Arc<AtomicU64>,
+}
+
+struct InFlightGuard {
+    registry: InFlightRegistry,
+    id: u64,
+    entry: Arc<InFlightEntry>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.registry
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
+}
+
+#[derive(Serialize)]
+struct InFlightHost {
+    host: String,
+    active: u64,
+    outbound_bytes: u64,
+    inbound_bytes: u64,
+    tunnel: bool,
+}
+
+#[derive(Serialize)]
+struct InFlightSnapshot {
+    active: u64,
+    outbound_bytes: u64,
+    inbound_bytes: u64,
+    hosts: Vec<InFlightHost>,
+}
+
+impl InFlightRegistry {
+    fn register(&self, host: &str, tunnel: bool) -> InFlightGuard {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let entry = Arc::new(InFlightEntry {
+            host: crate::stats::normalize_host(host),
+            tunnel,
+            outbound_bytes: Arc::new(AtomicU64::new(0)),
+            inbound_bytes: Arc::new(AtomicU64::new(0)),
+        });
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, entry.clone());
+        InFlightGuard {
+            registry: self.clone(),
+            id,
+            entry,
+        }
+    }
+
+    fn snapshot(&self) -> InFlightSnapshot {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = 0u64;
+        let mut outbound_bytes = 0u64;
+        let mut inbound_bytes = 0u64;
+        let mut by_host = BTreeMap::<(String, bool), (u64, u64, u64)>::new();
+        for entry in entries.values() {
+            let out = entry.outbound_bytes.load(Ordering::Relaxed);
+            let inp = entry.inbound_bytes.load(Ordering::Relaxed);
+            active += 1;
+            outbound_bytes = outbound_bytes.saturating_add(out);
+            inbound_bytes = inbound_bytes.saturating_add(inp);
+            let acc = by_host
+                .entry((entry.host.clone(), entry.tunnel))
+                .or_insert((0, 0, 0));
+            acc.0 += 1;
+            acc.1 = acc.1.saturating_add(out);
+            acc.2 = acc.2.saturating_add(inp);
+        }
+        let mut hosts: Vec<InFlightHost> = by_host
+            .into_iter()
+            .map(|((host, tunnel), (active, out, inp))| InFlightHost {
+                host,
+                active,
+                outbound_bytes: out,
+                inbound_bytes: inp,
+                tunnel,
+            })
+            .collect();
+        hosts.sort_by(|a, b| {
+            b.outbound_bytes
+                .saturating_add(b.inbound_bytes)
+                .cmp(&a.outbound_bytes.saturating_add(a.inbound_bytes))
+                .then_with(|| b.active.cmp(&a.active))
+                .then_with(|| a.host.cmp(&b.host))
+        });
+        InFlightSnapshot {
+            active,
+            outbound_bytes,
+            inbound_bytes,
+            hosts,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Proxy {
     client: Client<HttpsConnector<HttpConnector>, Wire>,
@@ -53,12 +167,35 @@ struct Proxy {
     port: u16,
     phase: watch::Receiver<Phase>,
     settle: Option<crate::settle::Tracker>,
+    inflight: InFlightRegistry,
+    peer_client: Option<Arc<ClientInfo>>,
 }
 struct Pending {
     row: Mutex<Exchange>,
     start: Instant,
     tx: SyncSender<Exchange>,
     loss: Arc<AtomicU64>,
+    inflight: InFlightGuard,
+}
+impl Pending {
+    fn add_outbound(&self, bytes: u64) {
+        self.inflight
+            .entry
+            .outbound_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
+    }
+    fn add_inbound(&self, bytes: u64) {
+        self.inflight
+            .entry
+            .inbound_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
+    }
+    fn live_counters(&self) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
+        (
+            self.inflight.entry.outbound_bytes.clone(),
+            self.inflight.entry.inbound_bytes.clone(),
+        )
+    }
 }
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -98,7 +235,13 @@ impl Body for Tap {
         if let Poll::Ready(Some(Ok(f))) = &frame
             && let Some(data) = f.data_ref()
         {
-            self.bytes += data.len() as u64;
+            let len = data.len() as u64;
+            self.bytes += len;
+            if self.reply {
+                self.pending.add_inbound(len);
+            } else {
+                self.pending.add_outbound(len);
+            }
             if self.policy.profile != Profile::Metadata && self.bytes <= LIMIT as u64 {
                 self.buf.extend_from_slice(data)
             }
@@ -172,7 +315,8 @@ async fn draining(phase: &mut watch::Receiver<Phase>) {
 }
 
 impl Proxy {
-    fn pending(&self, req: &Request<Incoming>, host: String) -> Arc<Pending> {
+    fn pending(&self, req: &Request<Incoming>, host: String, tunnel: bool) -> Arc<Pending> {
+        let inflight = self.inflight.register(&host, tunnel);
         let row = Exchange {
             session: self.session.clone(),
             time: now(),
@@ -180,6 +324,7 @@ impl Proxy {
             method: req.method().to_string(),
             protocol: format!("{:?}", req.version()),
             coverage: "interrupted".into(),
+            client: self.peer_client.as_deref().cloned(),
             ..Default::default()
         };
         Arc::new(Pending {
@@ -187,6 +332,7 @@ impl Proxy {
             start: Instant::now(),
             tx: self.tx.clone(),
             loss: self.loss.clone(),
+            inflight,
         })
     }
     fn tap(&self, p: Arc<Pending>, reply: bool, h: &HeaderMap, body: Incoming) -> Wire {
@@ -263,7 +409,7 @@ impl Proxy {
         if a.as_str().contains('@') || a.port_u16() == Some(self.port) {
             return Ok(reply(400));
         }
-        let p = self.pending(&req, a.to_string());
+        let p = self.pending(&req, a.to_string(), false);
         self.policy.target(req.uri(), &mut p.row.lock().unwrap());
         let ws = req
             .headers()
@@ -307,6 +453,11 @@ impl Proxy {
                         let (cr, cw) = tokio::io::split(TokioIo::new(client));
                         let (sr, sw) = tokio::io::split(TokioIo::new(server));
                         let observe = |sent: bool, opcode: u8, size: u64| {
+                            if sent {
+                                p.add_outbound(size);
+                            } else {
+                                p.add_inbound(size);
+                            }
                             let mut r = p.row.lock().unwrap();
                             let side = if sent {
                                 &mut r.request
@@ -371,7 +522,6 @@ impl Proxy {
         if a.as_str().contains('@') || a.port_u16().is_none() || a.port_u16() == Some(self.port) {
             return Ok(reply(400));
         }
-        let p = self.pending(&req, a.to_string());
         // This is an opt-in routing hint, never a client identity check. Decide
         // before responding to CONNECT so the original TLS stream stays intact.
         let tunnel = !req.headers().contains_key(hyper::header::USER_AGENT)
@@ -390,6 +540,7 @@ impl Proxy {
                 .targets
                 .iter()
                 .any(|h| h.eq_ignore_ascii_case(a.host()));
+        let p = self.pending(&req, a.to_string(), !inspect);
         let mut upstream = None;
         if !inspect {
             p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::OriginConnect);
@@ -411,7 +562,7 @@ impl Proxy {
             };
             let io = TokioIo::new(stream);
             if let Some(out) = upstream {
-                tunnel::relay(io, out, &p.row, &self.phase).await;
+                tunnel::relay(io, out, &p.row, &self.phase, Some(p.live_counters())).await;
                 return;
             }
             let Some(tls) = self.tls.clone() else { return };
@@ -556,6 +707,7 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
             .map(Duration::from_millis)
             .map(crate::settle::Tracker::start)
             .transpose()?;
+        let inflight = InFlightRegistry::default();
         let proxy = Proxy {
             settle,
             phase,
@@ -569,7 +721,25 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
             tx,
             loss: loss.clone(),
             port,
+            inflight: inflight.clone(),
+            peer_client: None,
         };
+        let progress_task = cfg.live_progress.then(|| {
+            let inflight = inflight.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut was_active = false;
+                loop {
+                    tick.tick().await;
+                    let snap = inflight.snapshot();
+                    if snap.active > 0 || was_active {
+                        println!("{}", serde_json::json!({ "inflight": snap }));
+                        was_active = snap.active > 0;
+                    }
+                }
+            })
+        });
         let stop = tokio::signal::ctrl_c();
         tokio::pin!(stop);
         let mut terminate =
@@ -581,9 +751,16 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
                 _ = terminate.recv() => break,
                 conn = listener.accept() => conn,
             };
-            let (socket, _) = conn?;
-            let proxy = proxy.clone();
+            let (socket, peer) = conn?;
+            let mut proxy = proxy.clone();
             tokio::spawn(async move {
+                let proxy_port = proxy.port;
+                proxy.peer_client = tokio::task::spawn_blocking(move || {
+                    crate::proc::lookup(peer, proxy_port).map(Arc::new)
+                })
+                .await
+                .ok()
+                .flatten();
                 let mut phase = proxy.phase.clone();
                 let svc = service_fn(move |req| proxy.clone().route(req));
                 let conn = hyper::server::conn::http1::Builder::new()
@@ -606,6 +783,9 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         }
         // Each live connection holds a receiver, including upgraded tunnels.
         // Stop accepting first, then let all peers share one drain budget.
+        if let Some(task) = progress_task {
+            task.abort();
+        }
         drop(listener);
         drop(proxy);
         shutdown.send_replace(Phase::Draining);

@@ -1,6 +1,6 @@
 """Round-trip synthetic recordings without using the login keychain."""
-import json, os, pathlib, subprocess, tempfile
-from record import BIN
+import http.client, http.server, json, os, pathlib, signal, subprocess, tempfile, threading
+from record import BIN, Origin
 
 with tempfile.TemporaryDirectory() as tmp:
     root = pathlib.Path(tmp)
@@ -23,6 +23,40 @@ with tempfile.TemporaryDirectory() as tmp:
             assert len(cli('list','--session',copy).splitlines())==1
     assert 'fingerprinting' in cli('audit','--session',first)
     assert 'synthetic-private' not in cli('audit','--session',first)
+
+    # Record a live loopback exchange so client attribution is populated, then
+    # verify public exports strip client metadata while encrypted archives retain it.
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        rec = subprocess.Popen([BIN,'--db',root/'data.db','record','--port','0'], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        startup = json.loads(rec.stdout.readline())
+        rec_session = startup['session']
+        conn = http.client.HTTPConnection('127.0.0.1', startup['port'], timeout=5)
+        conn.request('GET', f'http://127.0.0.1:{server.server_port}/client-export-check')
+        assert conn.getresponse().read() == b'/client-export-check'
+        conn.close()
+        rec.send_signal(signal.SIGINT)
+        _, err = rec.communicate(timeout=10)
+        assert rec.returncode == 0, err
+    finally:
+        server.shutdown()
+        server.server_close()
+    recorded = [json.loads(x) for x in cli('list','--session',rec_session).splitlines()]
+    assert len(recorded) == 1 and recorded[0]['client']['pid'] == os.getpid()
+    for fmt in ['json','jsonl','csv','har','html']:
+        out = root/('client-stripped.'+fmt)
+        cli('export','--session',rec_session,'--format',fmt,'--keep-routes','--out',out)
+        raw = out.read_text()
+        assert '"client"' not in raw, f'client leaked in {fmt}: {raw}'
+        assert str(os.getpid()) not in raw, f'pid leaked in {fmt}: {raw}'
+    arch = root/'client-preserved.archive'
+    cli('export','--session',rec_session,'--format','archive','--out',arch)
+    restored_session = cli('import',arch,'--format','archive').strip()
+    restored = [json.loads(x) for x in cli('list','--session',restored_session).splitlines()]
+    assert len(restored) == 1 and restored[0]['client']['pid'] == os.getpid()
     print('Local comparisons, sanitized exports and round trips passed.')
     # Standalone Wasm module exporting analyze(i32,i64,i64,i32) -> i32.
     module=root/'sample.wasm'
