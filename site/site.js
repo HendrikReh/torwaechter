@@ -1,5 +1,36 @@
 const status = document.querySelector(".status");
 let timeout;
+
+// Light & dark theme toggle with system preference fallback and persistence.
+const themeToggle = document.querySelector(".theme-toggle");
+if (themeToggle) {
+  const root = document.documentElement;
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  const storageKey = "torwaechter-theme";
+  const currentTheme = () =>
+    root.dataset.theme || (media.matches ? "dark" : "light");
+
+  function syncThemeButton() {
+    const dark = currentTheme() === "dark";
+    themeToggle.setAttribute("aria-pressed", String(dark));
+    themeToggle.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    const label = themeToggle.querySelector(".theme-label");
+    if (label) label.textContent = dark ? "Light" : "Dark";
+  }
+
+  themeToggle.hidden = false;
+  syncThemeButton();
+  themeToggle.addEventListener("click", () => {
+    const next = currentTheme() === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    try { localStorage.setItem(storageKey, next); } catch {}
+    syncThemeButton();
+  });
+  media.addEventListener?.("change", () => {
+    if (!root.dataset.theme) syncThemeButton();
+  });
+}
+
 for (const button of document.querySelectorAll(".copy")) {
   if (!navigator.clipboard?.writeText) break;
   button.hidden = false;

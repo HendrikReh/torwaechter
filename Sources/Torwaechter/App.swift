@@ -7,15 +7,33 @@ import SwiftUI
     var body: some Scene {
         Window("Torwächter", id:"traffic") {
             Dashboard(model:model)
+                .preferredColorScheme(model.appearance.colorScheme)
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in monitor.stop(); model.shutdown() }
         }.defaultSize(width:1250,height:760)
-        Window("Connection monitor",id:"monitor") { MonitoringView(monitor:monitor) }
-        Window("Audit and compare",id:"reports") { Reports(model:model) }
-        Window("Exchange",id:"detail") { Details(model:model).frame(minWidth:480,minHeight:420) }
+        Window("Connection monitor",id:"monitor") {
+            MonitoringView(monitor:monitor).preferredColorScheme(model.appearance.colorScheme)
+        }
+        Window("Audit and compare",id:"reports") {
+            Reports(model:model).preferredColorScheme(model.appearance.colorScheme)
+        }
+        Window("Exchange",id:"detail") {
+            Details(model:model).frame(minWidth:480,minHeight:420).preferredColorScheme(model.appearance.colorScheme)
+        }
         MenuBarExtra("Torwächter",systemImage:model.running ? "record.circle.fill":"shield") {
             Button("Connection monitor…") { openWindow(id:"monitor") }
             Button("Show Traffic") { openWindow(id:"traffic"); NSApp.activate(ignoringOtherApps:true) }
             if model.running { Button("Stop Recording") { model.stop() } }
+            Divider()
+            Menu("Appearance") {
+                ForEach(AppearanceMode.allCases, id:\.self) { mode in
+                    Button {
+                        model.appearance = mode
+                    } label: {
+                        Label(mode.title + (model.appearance == mode ? " ✓" : ""), systemImage: mode.systemImage)
+                    }
+                }
+            }
+            Divider()
             Button("Quit") { model.shutdown(); NSApp.terminate(nil) }
         }
     }
@@ -37,6 +55,7 @@ struct Details: View {
 struct Dashboard: View {
     @ObservedObject var model: Recorder
     @Environment(\.openWindow) var openWindow
+    @Environment(\.colorScheme) private var colorScheme
     @State private var setup=false
     var sessions:[String] { Array(Set(model.rows.map(\.session))).sorted() }
     var body: some View {
@@ -110,6 +129,12 @@ struct Dashboard: View {
             }
             Button("Audit and compare",systemImage:"chart.bar.doc.horizontal") { openWindow(id:"reports") }
             Button("Detach inspector",systemImage:"macwindow.on.rectangle") { openWindow(id:"detail") }
+            Button(colorScheme == .dark ? "Light theme" : "Dark theme",
+                   systemImage: colorScheme == .dark ? "sun.max" : "moon") {
+                model.toggleAppearance(current: colorScheme)
+            }
+            .help("Switch between light and dark theme")
+            .accessibilityLabel("Toggle light and dark theme")
         }
         .sheet(isPresented:$setup) {
             Form {
@@ -132,7 +157,7 @@ struct Dashboard: View {
                     Spacer()
                     Button("Start Recording") { setup=false;model.start() }.keyboardShortcut(.defaultAction)
                 }
-            }.formStyle(.grouped).frame(width:560,height:570)
+            }.formStyle(.grouped).frame(width:560,height:570).preferredColorScheme(model.appearance.colorScheme)
         }
         .task {
             while !Task.isCancelled {

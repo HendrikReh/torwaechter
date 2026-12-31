@@ -54,6 +54,42 @@ enum Engine {
     }
 }
 
+enum AppearanceMode: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+
+    func toggled(from active: ColorScheme) -> AppearanceMode {
+        switch self {
+        case .light: .dark
+        case .dark: .light
+        case .system: active == .dark ? .light : .dark
+        }
+    }
+}
+
 @MainActor final class Recorder: ObservableObject {
     @Published var rows: [Row] = []
     @Published var running = false
@@ -89,6 +125,12 @@ enum Engine {
     @Published var selected: String?
     @Published var session: String?
     @Published var saved = UserDefaults.standard.stringArray(forKey:"filters") ?? []
+    @Published var appearance = AppearanceMode(rawValue: UserDefaults.standard.string(forKey:"appearance") ?? "") ?? .system {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey:"appearance") }
+    }
+    func toggleAppearance(current: ColorScheme) {
+        appearance = appearance.toggled(from: current)
+    }
     var current: Row? { rows.first { $0.id == selected } }
     private var child: Process?
     private var reading = false
