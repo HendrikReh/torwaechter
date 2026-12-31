@@ -9,6 +9,21 @@ struct Clause {
     number: Option<u64>,
 }
 
+fn host_only(raw: &str) -> &str {
+    let trimmed = raw.rsplit_once('@').map_or(raw, |(_, h)| h);
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(trimmed)
+    } else if let Some((h, port)) = trimmed.rsplit_once(':')
+        && !h.contains(':')
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        h
+    } else {
+        trimmed
+    }
+}
+
 impl Filter {
     pub fn parse(query: &str) -> Result<Self> {
         let mut clauses = Vec::new();
@@ -103,7 +118,13 @@ impl Filter {
                         &text
                     }
                     "method" => &r.method,
-                    "host" => &r.host,
+                    "host" => {
+                        if c.value.contains(':') {
+                            &r.host
+                        } else {
+                            host_only(&r.host)
+                        }
+                    }
                     "path" => &r.path,
                     "protocol" => &r.protocol,
                     "coverage" => &r.coverage,
@@ -183,4 +204,43 @@ fn client_app_and_process_filters() {
     );
     assert!(Filter::parse("app > 1").is_err());
     assert!(Filter::parse("process matches claude").is_err());
+}
+
+#[test]
+fn host_filter_ignores_port_when_filter_omits_port() {
+    let tunnel = Exchange {
+        method: "CONNECT".into(),
+        host: "api.anthropic.com:443".into(),
+        ..Default::default()
+    };
+    let loopback = Exchange {
+        method: "GET".into(),
+        host: "127.0.0.1:56789".into(),
+        ..Default::default()
+    };
+    assert!(
+        Filter::parse("host == api.anthropic.com")
+            .unwrap()
+            .matches(&tunnel)
+    );
+    assert!(
+        Filter::parse("host endswith anthropic.com")
+            .unwrap()
+            .matches(&tunnel)
+    );
+    assert!(
+        Filter::parse("host == api.anthropic.com:443")
+            .unwrap()
+            .matches(&tunnel)
+    );
+    assert!(
+        !Filter::parse("host == api.anthropic.com:8443")
+            .unwrap()
+            .matches(&tunnel)
+    );
+    assert!(
+        Filter::parse("host == 127.0.0.1")
+            .unwrap()
+            .matches(&loopback)
+    );
 }

@@ -232,36 +232,59 @@ struct Dashboard: View {
                 Divider()
 
                 // Bottom Status & Scoped Launch Bar
-                HStack(spacing: 8) {
-                    Circle().fill(model.running ? Color.red : Color.secondary).frame(width: 8, height: 8)
-                    Text(model.running ? "127.0.0.1:\(model.port)" : "Idle")
-                        .monospacedDigit()
-                    if let url = model.rootURL, let expiry = model.expires {
-                        Button("Show certificate") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                        Text("Expires " + expiry.formatted(date: .abbreviated, time: .shortened))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Circle().fill(model.running ? Color.red : Color.secondary).frame(width: 8, height: 8)
+                        Text(model.running ? "127.0.0.1:\(model.port)" : "Idle")
+                            .monospacedDigit()
+                            .fixedSize()
+                        if let expiry = model.expires {
+                            Text("Expires " + expiry.formatted(date: .abbreviated, time: .shortened))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
+                        Text(model.message)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
                             .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Text("\(model.visibleRows.count) / \(max(model.effectiveStats.records, model.visibleRows.count))")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
                     }
-                    if model.running {
-                        Button(copiedCommand ? "Copied Command" : "Copy Launch Command", systemImage: copiedCommand ? "checkmark" : "doc.on.doc") {
-                            ScopedLauncher.copyToPasteboard(model.scopedLaunchCommand)
-                            copiedCommand = true
-                        }
-                        .controlSize(.small)
-                        Button("Open Scoped Terminal", systemImage: "terminal") {
-                            if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
-                                model.error = err
+                    if model.running || model.rootURL != nil {
+                        HStack(spacing: 8) {
+                            if let url = model.rootURL {
+                                Button("Show Certificate", systemImage: "doc.text") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                }
+                                .controlSize(.small)
+                                .fixedSize()
                             }
+                            if model.running {
+                                Button(copiedCommand ? "Copied Command" : "Copy Launch Command", systemImage: copiedCommand ? "checkmark" : "doc.on.doc") {
+                                    ScopedLauncher.copyToPasteboard(model.scopedLaunchCommand)
+                                    copiedCommand = true
+                                }
+                                .controlSize(.small)
+                                .fixedSize()
+                                Button("Open Scoped Terminal", systemImage: "terminal") {
+                                    if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
+                                        model.error = err
+                                    }
+                                }
+                                .controlSize(.small)
+                                .fixedSize()
+                            }
+                            Spacer()
                         }
-                        .controlSize(.small)
                     }
-                    Text(model.message).lineLimit(1).textSelection(.enabled).foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(model.visibleRows.count) / \(max(model.effectiveStats.records, model.visibleRows.count))")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
                 }
                 .font(.caption)
-                .padding([.horizontal, .bottom], 8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
                 if !model.error.isEmpty {
                     Text(model.error)

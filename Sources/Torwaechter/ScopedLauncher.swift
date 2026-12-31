@@ -199,7 +199,8 @@ struct RecordSetupSheet: View {
     }
 
     var body: some View {
-        Form {
+        VStack(spacing: 0) {
+            Form {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Record a local session")
@@ -304,23 +305,29 @@ struct RecordSetupSheet: View {
                     }
                 }
             }
+            }
+            .formStyle(.grouped)
+
+            Divider()
 
             HStack {
                 Button(model.appLabel.isEmpty ? "Save defaults" : "Save preset") {
                     model.rememberProfile()
                 }
+                Spacer()
                 Button("Cancel") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
-                Spacer()
                 Button("Start Recording") {
                     isPresented = false
                     model.start()
                 }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
         }
-        .formStyle(.grouped)
-        .frame(width: 620, height: 670)
+        .frame(width: 620, height: 640)
         .preferredColorScheme(model.appearance.colorScheme)
     }
 
