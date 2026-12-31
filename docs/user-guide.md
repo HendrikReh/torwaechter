@@ -1,0 +1,216 @@
+# Torwächter User Guide
+
+Torwächter is a local, consent-based HTTP and HTTPS privacy inspector for macOS 15+. It combines a Rust proxy and SQLCipher storage CLI with a native SwiftUI inspector app.
+
+Torwächter binds strictly to IPv4 loopback (`127.0.0.1`). It never changes macOS system proxy settings, installs trusted certificates into your keychain, bypasses certificate pinning, or disables upstream TLS verification.
+
+---
+
+## Requirements
+
+- macOS 15 or later (primary target: Apple Silicon)
+- Stable Rust toolchain (`rustup.rs`)
+- Xcode Command Line Tools (`swift`, `clang`, `plutil`)
+- CMake (for building bundled SQLCipher)
+- Python 3 (for local verification suites)
+
+## Quick Start
+
+Build the CLI and start a local recording session:
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=15.0
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked
+target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile audit
+```
+
+The command prints a JSON startup line with the listening loopback `port` (default `8877`) and `session` ID. Point a consenting client at `http://127.0.0.1:8877`, reproduce the traffic you want to inspect, restore the client's routing, and press **Ctrl-C** to drain and flush the store.
+
+To launch the native SwiftUI inspector alongside the built CLI:
+
+```sh
+swift run Torwaechter
+```
+
+Or build an ad-hoc signed desktop app bundle under `target/dist/`:
+
+```sh
+scripts/package-local.sh
+```
+
+---
+
+## Recording Profiles & Redaction
+
+Choose a profile with `--profile <name>` when starting `record`:
+
+| Profile | Paths & Query | Headers | Bodies | Best For |
+|---|---|---|---|---|
+| `metadata` | Omitted | Omitted | Omitted (`withheld`) | Sensitive apps where only host, timing, byte counts, and coverage are appropriate |
+| `audit` *(default)* | Path + ordered query keys; values redacted for sensitive names | Safe header allowlist only (`content-type`, `cache-control`, `user-agent`, etc.); all others `[redacted]` | JSON structure shape only (leaf values replaced with `[withheld]`); SSE/gRPC/WebSocket summaries | Privacy and telemetry audits without storing payload values |
+| `developer` | Path + ordered query keys & non-sensitive values | Safe header allowlist | Sanitized JSON and form bodies up to 256 KiB | Debugging API payloads in controlled dev/lab environments |
+| `custom` | Path + query values **only** for fields listed in `--include` | Safe header allowlist filtered by `--include` | Sanitized JSON/form fields matching `--include` | Targeted capture of a narrow, explicitly approved field list |
+
+### Additional Redaction Controls
+
+- `--redact field1,field2` — Add custom field/header names to withhold in any profile.
+- `--include field1,field2` — Used with `--profile custom` to allow specific non-sensitive field names.
+- Built-in credential exclusions (`auth`, `cookie`, `password`, `token`, `apikey`, `secret`, `session`, `jwt`, `bearer`, PEM blocks, URLs, etc.) **always win**, even if listed in `--include`.
+- **Important limit:** Redaction is heuristic. Paths, custom query parameters, and unrecognized keys can still contain personal data. Use `metadata` for sensitive accounts and review before sharing any output.
+
+---
+
+## Inspecting HTTPS Explicitly
+
+By default, HTTPS `CONNECT` requests pass through as **opaque tunnels** (`coverage: "tunnel"`). Torwächter records only host, timing, and byte counts.
+
+To inspect HTTPS traffic for a specific lab client you control, opt in to exact hostnames (wildcards are rejected) using one of two certificate modes:
+
+### 1. Temporary Session CA (`--ca-out`)
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" record \
+  --profile audit \
+  --inspect example.test \
+  --ca-out session.pem
+```
+
+Torwächter generates an ephemeral 24-hour root in memory, signs a leaf key in memory for the listed hostnames, drops the signing key before listening, and writes only the **public** certificate to `session.pem`. Trust `session.pem` explicitly inside your test client only, then remove trust and delete `session.pem` when finished.
+
+### 2. Direct Self-Signed Leaf Certificate (`--leaf-out`)
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" record \
+  --profile audit \
+  --inspect example.test,api.example.test \
+  --leaf-out server.pem
+```
+
+Writes a self-signed non-CA TLS server certificate (`CA:FALSE`, `Digital Signature`) whose Subject Alternative Names list the exact `--inspect` hosts. Useful for clients that prefer direct leaf trust (note that Chromium on macOS ignores trust entries that carry a hostname policy string).
+
+### Lab Origins (`--upstream-ca`)
+
+Upstream connections always verify against public root certificates. When testing against a local lab server with its own root CA, pass `--upstream-ca origin-root.pem`.
+
+---
+
+## Mixed TLS Clients, Graceful Drain, and Settling
+
+Some applications combine multiple clients against the same host where only some accept an inspection certificate.
+
+- **Selective tunneling:** `--tunnel-without-user-agent api.example.test` leaves `CONNECT` requests without a `User-Agent` header as end-to-end encrypted opaque tunnels while inspecting requests that include the header. Every host passed here must also appear in `--inspect`.
+- **Graceful shutdown (`--drain-ms`):** On `SIGINT` or `SIGTERM`, Torwächter stops accepting new connections and waits up to `--drain-ms` (default `2000`, max `120000`, `0` for immediate stop) for active exchanges and tunnels to complete. Always restore client proxy routing before stopping the recorder.
+- **Waiting for background tunnels (`--settle-ms`):** Combine `--tunnel-without-user-agent` with `--settle-ms <1100..300000>`. After restoring client routing, send `SIGUSR1` once to the recorder process. Torwächter keeps sockets open without closing them and prints a JSON `settle` event (`initial`, `remaining`, `elapsed_ms`, `quiet`) once no selected tunnels remain active for 1 uninterrupted second (or when the deadline expires).
+
+### Coverage and Failure Diagnostics
+
+| Coverage Value | Meaning |
+|---|---|
+| `inspected` | Plain HTTP or inspected HTTPS exchange recorded under the active profile |
+| `tunnel` | Opaque HTTPS `CONNECT` relay that closed cleanly |
+| `tls-established` | Client TLS handshake succeeded on an inspected host |
+| `tls-handshake-failed` | Client TLS handshake failed; see `tls_failure` (e.g., `unknown-ca`, `peer-closed`) and `tls_progress` |
+| `connect-closed-before-tls` | Client closed the `CONNECT` tunnel before sending any TLS bytes |
+| `tunnel-error` | Socket error during an opaque relay; see `tunnel_failure` (`side`, `operation`, `kind`, `client_eof`, `origin_eof`) |
+| `tunnel-drain-timeout` | Relay remained open past the `--drain-ms` shutdown deadline |
+| `tunnel-interrupted` / `interrupted` | Relay or setup cancelled before completion (`interrupted_at` records setup stage) |
+| `upstream-error` | Proxy failed to connect to or verify the upstream origin |
+| `imported` | Record created via `import` |
+
+When a TCP reset occurs on one side of an opaque tunnel, Torwächter stops forwarding, sends `FIN` to the surviving side (if not already at EOF), and discards up to 64 KiB of late data for up to 250 ms to avoid secondary resets while preserving the primary `tunnel-error` and accurate forwarded byte counts.
+
+---
+
+## Listing, Filtering, and Searching
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" list \
+  --session SESSION_ID \
+  --limit 100 \
+  --filter 'method == GET and host endswith "example.test" and duration > 200ms'
+```
+
+`list` outputs newest records first as JSON Lines (including live rule `findings`). **Do not publish raw `list` output**, as it may contain sensitive local data.
+
+### Supported Filter Syntax
+
+Join conditions with ` and `.
+
+- **String fields** (`==`, `!=`, `contains`, `endswith`): `method`, `host`, `path`, `coverage`, `protocol`, `privacy.category`, `session`, `text`
+- **Full-text indexed search** (at most one per query): `text matches "phrase"` (uses SQLite FTS5 over indexed summary fields; `text contains` performs a substring scan including hydrated bodies)
+- **Numeric fields** (`==`, `!=`, `>`, `<`, `>=`, `<=`):
+  - `response.status`
+  - `duration` (units: `ms`, `s`)
+  - `request.size`, `response.size` (units: bytes, `KB`, `MB`)
+
+---
+
+## Auditing, Comparing, Exporting, and Plugins
+
+### Privacy Audit
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" audit --session SESSION_ID [--rules custom-rules.json]
+```
+
+Evaluates built-in rules (`src/rules.json`, plus any local `--rules` file) offline without contacting observed hosts. Returns aggregate `coverage`, `tls_failures`, `peer_closures`, `tunnel_resets`, match counts, and up to 1,000 findings. For `fingerprinting` rules, findings report `additional_fields` and `missing_fields` relative to the 78-field reference baseline.
+
+### Compare Two Sessions
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" compare FIRST_SESSION SECOND_SESSION
+```
+
+Groups requests and byte totals by `METHOD host/path` and classifies query parameters as `added`, `removed`, `stable`, `changed`, or `withheld`. Stable fields across sessions are candidates for manual privacy review.
+
+### Export & Import
+
+Preview what an export keeps by omitting `--out`:
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" export --session SESSION_ID --format html
+```
+
+Write a sanitized report (`json`, `jsonl`, `har`, `csv`, `html`) with `--out`:
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" export \
+  --session SESSION_ID \
+  --format html \
+  --out report.html
+```
+
+- Public exports strip bodies, headers, and raw field values, and replace hosts/paths with `redacted.invalid/` unless you explicitly pass `--keep-routes`.
+- Timestamps, sizes, recognized field names, and findings can still be identifying — review every export before sharing.
+- **Full-fidelity encrypted archive:** Use `--format archive` with a separate passphrase (minimum 16 characters) in `TORWAECHTER_ARCHIVE_KEY`. Never share archives publicly.
+- **Import:** `torwaechter --db PATH import FILE --format har|json|jsonl|csv|archive` creates a new session ID. Public imports are capped at 32 MiB and import metadata only.
+
+### Wasm Analysis Plugins
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" plugin analyzer.wasm --session SESSION_ID
+```
+
+Runs a sandboxed Wasm module exporting `analyze(status: i32, req_bytes: i64, resp_bytes: i64, param_count: i32) -> i32` across up to 10,000 recent records with no host imports, a 4 MiB memory cap, and execution fuel limits.
+
+### Deleting Sessions
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
+```
+
+---
+
+## Encryption, Storage, and Retention
+
+- Databases are encrypted with **SQLCipher**. Keys are generated randomly per absolute database path and stored in macOS Keychain. Keep the database path stable, or set `TORWAECHTER_PASSPHRASE` in the environment for isolated automation without Keychain entries.
+- Large structured bodies (>16 KiB) are encrypted separately with AES-GCM under an independent per-database key stored inside SQLCipher.
+- Automatic retention pruning defaults to **30 days** (`--days`) or **10,000 MB** (`--quota-mb`) of serialized records, evaluated on startup, every 128 records, and shutdown.
+
+---
+
+## Native SwiftUI Inspector & Optional Network Extension
+
+- **Inspector (`swift run Torwaechter`):** Launches the CLI as a child process, displays up to 250 recent matching exchanges, supports saved local filters (stored in user preferences — avoid putting secrets in filter strings), lets you pause display updates while recording continues, and opens the **Audit and compare** and detached **Exchange** windows. Stores sessions under `~/Library/Application Support/Torwaechter`.
+- **Optional Connection Monitor:** Requires a signed, provisioned build with Apple Network Extension entitlements (`WITH_EXTENSION=1`) installed under `/Applications` and approved by the user. It observes connection starts for specifically selected signed binaries (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.

@@ -2,6 +2,8 @@
 
 Local privacy auditing for applications you control on macOS 15+. The Rust CLI binds to IPv4 loopback. It never sets a system proxy or installs a trusted certificate.
 
+**Documentation:** [Website](https://hendrikreh.github.io/torwaechter/) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Local validation](LOCAL-VALIDATION.md)
+
 ## Build and run
 
 Use stable Rust, Xcode command line tools, CMake, and Python 3 for the local integration suite.

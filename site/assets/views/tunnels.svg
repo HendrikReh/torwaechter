@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" fill="none">
+  <rect width="960" height="600" rx="14" fill="#ffffff"/>
+  <rect width="960" height="54" rx="14" fill="#f5f8fd"/>
+  <rect y="36" width="960" height="18" fill="#f5f8fd"/>
+  <line x1="0" y1="54" x2="960" y2="54" stroke="#dce4ef"/>
+  <text x="32" y="34" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#0e1930">Explicit TLS inspection &amp; selective opaque tunnels</text>
+
+  <!-- Client box -->
+  <rect x="36" y="128" width="210" height="330" rx="12" fill="#f8faff" stroke="#cad7ed" stroke-width="1.5"/>
+  <text x="141" y="160" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="14" font-weight="700" fill="#0e1930">Test client (opt-in)</text>
+  <text x="141" y="182" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#48566f">proxy: 127.0.0.1:8877</text>
+
+  <rect x="56" y="210" width="170" height="84" rx="8" fill="#ffffff" stroke="#bfd4ff"/>
+  <text x="70" y="234" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#164ecf">Trusts session .pem</text>
+  <text x="70" y="254" font-family="ui-monospace, monospace" font-size="11" fill="#48566f">CONNECT with</text>
+  <text x="70" y="272" font-family="ui-monospace, monospace" font-size="11" fill="#48566f">User-Agent header</text>
+
+  <rect x="56" y="328" width="170" height="92" rx="8" fill="#ffffff" stroke="#dce4ef"/>
+  <text x="70" y="352" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#0e1930">Pinned / helper client</text>
+  <text x="70" y="372" font-family="ui-monospace, monospace" font-size="11" fill="#48566f">CONNECT without</text>
+  <text x="70" y="390" font-family="ui-monospace, monospace" font-size="11" fill="#48566f">User-Agent header</text>
+
+  <!-- Arrows left -> center -->
+  <path d="M246 252 H346" stroke="#205af0" stroke-width="2.5"/>
+  <path d="M338 245 L348 252 L338 259" stroke="#205af0" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M246 374 H346" stroke="#48566f" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <path d="M338 367 L348 374 L338 381" stroke="#48566f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Center box: Torwächter -->
+  <rect x="352" y="102" width="270" height="388" rx="14" fill="#0e1930"/>
+  <text x="487" y="138" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="15" font-weight="700" fill="#ffffff">Torwächter Proxy</text>
+  <text x="487" y="160" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#8bd3ff">keys in RAM only · 24h expiry</text>
+
+  <rect x="374" y="196" width="226" height="110" rx="10" fill="#162a50" stroke="#386cfe"/>
+  <text x="390" y="222" font-family="ui-monospace, monospace" font-size="12" font-weight="600" fill="#7be0a7">INSPECTED PATH</text>
+  <text x="390" y="244" font-family="-apple-system, sans-serif" font-size="12" fill="#e4f3fc">--inspect exact.host</text>
+  <text x="390" y="264" font-family="-apple-system, sans-serif" font-size="12" fill="#cad7f1">--ca-out or --leaf-out</text>
+  <text x="390" y="284" font-family="-apple-system, sans-serif" font-size="12" fill="#cad7f1">Upstream verified via roots</text>
+
+  <rect x="374" y="328" width="226" height="134" rx="10" fill="#15223d" stroke="#5b6982"/>
+  <text x="390" y="354" font-family="ui-monospace, monospace" font-size="12" font-weight="600" fill="#ffb454">OPAQUE TUNNEL</text>
+  <text x="390" y="376" font-family="-apple-system, sans-serif" font-size="12" fill="#e4f3fc">--tunnel-without-user-agent</text>
+  <text x="390" y="396" font-family="-apple-system, sans-serif" font-size="12" fill="#cad7f1">End-to-end TLS preserved</text>
+  <text x="390" y="416" font-family="-apple-system, sans-serif" font-size="12" fill="#cad7f1">Byte counts + reset side only</text>
+  <text x="390" y="436" font-family="-apple-system, sans-serif" font-size="12" fill="#8bd3ff">--drain-ms &amp; --settle-ms</text>
+
+  <!-- Arrows center -> right -->
+  <path d="M622 252 H714" stroke="#205af0" stroke-width="2.5"/>
+  <path d="M706 245 L716 252 L706 259" stroke="#205af0" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M622 374 H714" stroke="#48566f" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <path d="M706 367 L716 374 L706 381" stroke="#48566f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Origin box -->
+  <rect x="720" y="160" width="204" height="270" rx="12" fill="#f8faff" stroke="#cad7ed" stroke-width="1.5"/>
+  <text x="822" y="198" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="14" font-weight="700" fill="#0e1930">Upstream origin</text>
+  <text x="822" y="220" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" fill="#48566f">public roots or</text>
+  <text x="822" y="238" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" fill="#164ecf">--upstream-ca</text>
+  <rect x="742" y="274" width="160" height="58" rx="8" fill="#d9f0e4"/>
+  <text x="822" y="299" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#14663f">No pinning bypass</text>
+  <text x="822" y="317" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11.5" fill="#14663f">No system trust edits</text>
+  <rect x="742" y="348" width="160" height="58" rx="8" fill="#edf3ff"/>
+  <text x="822" y="373" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#174ccf">Graceful shutdown</text>
+  <text x="822" y="391" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11.5" fill="#174ccf">Bounded reset drain</text>
+
+  <!-- Bottom note -->
+  <text x="480" y="546" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13" fill="#48566f">Restore client routing first, stop Torwächter to drain tunnels, then remove the temporary session certificate.</text>
+</svg>

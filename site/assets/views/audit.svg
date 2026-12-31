@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" fill="none">
+  <rect width="960" height="600" rx="14" fill="#0e1930"/>
+  <rect width="960" height="44" rx="14" fill="#162646"/>
+  <rect y="30" width="960" height="14" fill="#162646"/>
+  <circle cx="24" cy="22" r="5.5" fill="#ff5f56"/>
+  <circle cx="44" cy="22" r="5.5" fill="#ffbd2e"/>
+  <circle cx="64" cy="22" r="5.5" fill="#27c93f"/>
+  <text x="92" y="27" font-family="ui-monospace, monospace" font-size="13" fill="#b7c8e5">torwaechter --db lab.db audit --session s_8f31a2c90e4b</text>
+
+  <text x="36" y="84" font-family="ui-monospace, monospace" font-size="14" fill="#8bd3ff">{</text>
+  <text x="58" y="110" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">"records": <tspan fill="#ffb454">142</tspan>,</text>
+  <text x="58" y="138" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">"coverage": {</text>
+  <text x="84" y="164" font-family="ui-monospace, monospace" font-size="14" fill="#7be0a7">"inspected": 118,</text>
+  <text x="84" y="190" font-family="ui-monospace, monospace" font-size="14" fill="#8bd3ff">"tunnel": 21,</text>
+  <text x="84" y="216" font-family="ui-monospace, monospace" font-size="14" fill="#ffb454">"tls-established": 2,</text>
+  <text x="84" y="242" font-family="ui-monospace, monospace" font-size="14" fill="#ff9975">"tunnel-error": 1</text>
+  <text x="58" y="268" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">},</text>
+  <text x="58" y="296" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">"tls_failures": {},</text>
+  <text x="58" y="324" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">"peer_closures": {},</text>
+  <text x="58" y="352" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">"tunnel_resets": { <tspan fill="#ff9975">"origin": 1</tspan> },</text>
+  <text x="58" y="380" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">"matches": <tspan fill="#ffb454">3</tspan>,</text>
+  <text x="58" y="408" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">"findings": [</text>
+  <text x="84" y="434" font-family="ui-monospace, monospace" font-size="13.5" fill="#7be0a7">{ "inference": "Fingerprint beacon", "category": "fingerprinting",</text>
+  <text x="100" y="458" font-family="ui-monospace, monospace" font-size="13.5" fill="#b7c8e5">"confidence": "high", "missing_fields": [], "additional_fields": ["future"] }</text>
+  <text x="58" y="486" font-family="ui-monospace, monospace" font-size="14" fill="#e4f3fc">],</text>
+  <text x="58" y="514" font-family="ui-monospace, monospace" font-size="13" fill="#9fb5d9">"scope": "Recorded exchanges only. Route matches do not establish</text>
+  <text x="142" y="536" font-family="ui-monospace, monospace" font-size="13" fill="#9fb5d9">ownership, purpose or complete application coverage."</text>
+  <text x="36" y="566" font-family="ui-monospace, monospace" font-size="14" fill="#8bd3ff">}</text>
+</svg>

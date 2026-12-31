@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" fill="none">
+  <rect width="960" height="600" rx="14" fill="#ffffff"/>
+  <!-- Window chrome -->
+  <rect width="960" height="46" rx="14" fill="#f5f8fd"/>
+  <rect y="32" width="960" height="14" fill="#f5f8fd"/>
+  <line x1="0" y1="46" x2="960" y2="46" stroke="#dce4ef"/>
+  <circle cx="24" cy="23" r="6" fill="#ff5f56"/>
+  <circle cx="44" cy="23" r="6" fill="#ffbd2e"/>
+  <circle cx="64" cy="23" r="6" fill="#27c93f"/>
+  <text x="92" y="28" font-family="-apple-system, sans-serif" font-size="14" font-weight="700" fill="#0e1930">Torwächter</text>
+  <rect x="640" y="11" width="92" height="24" rx="6" fill="#205af0"/>
+  <text x="686" y="27" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#ffffff">● Stop</text>
+  <rect x="742" y="11" width="100" height="24" rx="6" fill="#ffffff" stroke="#ccd6e6"/>
+  <text x="792" y="27" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#35425a">Pause display</text>
+  <rect x="852" y="11" width="92" height="24" rx="6" fill="#ffffff" stroke="#ccd6e6"/>
+  <text x="898" y="27" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#35425a">Audit &amp; diff</text>
+
+  <!-- Sidebar -->
+  <rect x="0" y="46" width="196" height="554" fill="#f8faff"/>
+  <line x1="196" y1="46" x2="196" y2="600" stroke="#dce4ef"/>
+  <text x="18" y="76" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#6b7a94">SESSIONS</text>
+  <rect x="12" y="88" width="172" height="30" rx="7" fill="#e6efff"/>
+  <text x="24" y="107" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#164ecf">All recent traffic</text>
+  <text x="24" y="138" font-family="ui-monospace, monospace" font-size="12" fill="#48566f">s_8f31a2c90e4b</text>
+  <text x="24" y="164" font-family="ui-monospace, monospace" font-size="12" fill="#48566f">s_4d19f08b72a1</text>
+
+  <text x="18" y="212" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#6b7a94">SAVED FILTERS</text>
+  <rect x="12" y="224" width="172" height="28" rx="6" fill="#ffffff" stroke="#dce4ef"/>
+  <text x="20" y="242" font-family="ui-monospace, monospace" font-size="10.5" fill="#164ecf">privacy.category == ...</text>
+  <rect x="12" y="260" width="172" height="28" rx="6" fill="#ffffff" stroke="#dce4ef"/>
+  <text x="20" y="278" font-family="ui-monospace, monospace" font-size="10.5" fill="#48566f">coverage == tunnel</text>
+  <rect x="12" y="296" width="172" height="28" rx="6" fill="#ffffff" stroke="#dce4ef"/>
+  <text x="20" y="314" font-family="ui-monospace, monospace" font-size="10.5" fill="#48566f">response.status &gt;= 400</text>
+
+  <!-- Center pane: filter bar + table -->
+  <rect x="212" y="60" width="424" height="32" rx="8" fill="#ffffff" stroke="#ccd6e6"/>
+  <text x="226" y="80" font-family="ui-monospace, monospace" font-size="12.5" fill="#0e1930">method == GET and host endswith "example.test"</text>
+
+  <!-- Table headers -->
+  <text x="218" y="118" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#6b7a94">METHOD</text>
+  <text x="292" y="118" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#6b7a94">DESTINATION</text>
+  <text x="530" y="118" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#6b7a94">STATUS</text>
+  <text x="590" y="118" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#6b7a94">TIME</text>
+  <line x1="212" y1="128" x2="636" y2="128" stroke="#dce4ef"/>
+
+  <!-- Selected Row 1 -->
+  <rect x="210" y="134" width="428" height="52" rx="8" fill="#edf3ff" stroke="#bfd4ff"/>
+  <text x="218" y="158" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#164ecf">GET</text>
+  <text x="292" y="156" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#0e1930">cdn.example.test</text>
+  <text x="292" y="174" font-family="ui-monospace, monospace" font-size="11" fill="#48566f">/images/beacon.gif · fingerprinting</text>
+  <text x="536" y="160" font-family="ui-monospace, monospace" font-size="12.5" fill="#14663f">200</text>
+  <text x="588" y="160" font-family="ui-monospace, monospace" font-size="12" fill="#48566f">18 ms</text>
+
+  <!-- Row 2 -->
+  <text x="218" y="214" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#0e1930">POST</text>
+  <text x="292" y="212" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#0e1930">app.example.test</text>
+  <text x="292" y="230" font-family="ui-monospace, monospace" font-size="11" fill="#6b7a94">/api/v2/rum</text>
+  <text x="536" y="216" font-family="ui-monospace, monospace" font-size="12.5" fill="#14663f">202</text>
+  <text x="588" y="216" font-family="ui-monospace, monospace" font-size="12" fill="#48566f">42 ms</text>
+  <line x1="212" y1="244" x2="636" y2="244" stroke="#eef2f8"/>
+
+  <!-- Row 3 -->
+  <text x="218" y="270" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#48566f">CONNECT</text>
+  <text x="292" y="268" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#0e1930">api.example.test:443</text>
+  <text x="292" y="286" font-family="ui-monospace, monospace" font-size="11" fill="#6b7a94">tunnel (opaque · 14.2 KB)</text>
+  <text x="542" y="272" font-family="ui-monospace, monospace" font-size="12.5" fill="#6b7a94">—</text>
+  <text x="584" y="272" font-family="ui-monospace, monospace" font-size="12" fill="#48566f">812 ms</text>
+  <line x1="212" y1="300" x2="636" y2="300" stroke="#eef2f8"/>
+
+  <!-- Row 4 -->
+  <text x="218" y="326" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#0e1930">GET</text>
+  <text x="292" y="324" font-family="-apple-system, sans-serif" font-size="13" font-weight="600" fill="#0e1930">cdn.example.test</text>
+  <text x="292" y="342" font-family="ui-monospace, monospace" font-size="11" fill="#6b7a94">/js/collector.js</text>
+  <text x="536" y="328" font-family="ui-monospace, monospace" font-size="12.5" fill="#48566f">304</text>
+  <text x="588" y="328" font-family="ui-monospace, monospace" font-size="12" fill="#48566f">11 ms</text>
+  <line x1="212" y1="356" x2="636" y2="356" stroke="#eef2f8"/>
+
+  <!-- Status bar -->
+  <line x1="196" y1="560" x2="650" y2="560" stroke="#dce4ef"/>
+  <circle cx="216" cy="580" r="5" fill="#d93829"/>
+  <text x="228" y="584" font-family="ui-monospace, monospace" font-size="11.5" fill="#0e1930">127.0.0.1:8877 · audit</text>
+  <text x="576" y="584" font-family="ui-monospace, monospace" font-size="11.5" fill="#6b7a94">4 / 250</text>
+
+  <!-- Right detail pane -->
+  <line x1="650" y1="46" x2="650" y2="600" stroke="#dce4ef"/>
+  <rect x="651" y="46" width="309" height="554" fill="#fbfcff"/>
+  <text x="670" y="76" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#6b7a94">EXCHANGE DETAILS</text>
+  <rect x="668" y="90" width="274" height="486" rx="10" fill="#0e1930"/>
+  <text x="684" y="118" font-family="ui-monospace, monospace" font-size="11.5" fill="#8bd3ff">GET cdn.example.test/images/beacon.gif</text>
+  <text x="684" y="140" font-family="ui-monospace, monospace" font-size="11.5" fill="#b7c8e5">protocol: HTTP/2</text>
+  <text x="684" y="160" font-family="ui-monospace, monospace" font-size="11.5" fill="#b7c8e5">coverage: inspected</text>
+  <text x="684" y="180" font-family="ui-monospace, monospace" font-size="11.5" fill="#b7c8e5">status:   200 · 18 ms</text>
+  <text x="684" y="212" font-family="ui-monospace, monospace" font-size="11.5" fill="#ffb454">query (ordered):</text>
+  <text x="684" y="232" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  cf    = [redacted]</text>
+  <text x="684" y="252" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  fvch  = [redacted]</text>
+  <text x="684" y="272" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  fad   = [redacted]</text>
+  <text x="684" y="292" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  token = [redacted]</text>
+  <text x="684" y="324" font-family="ui-monospace, monospace" font-size="11.5" fill="#ffb454">request.headers:</text>
+  <text x="684" y="344" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  accept: image/*</text>
+  <text x="684" y="364" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  cookie: [redacted]</text>
+  <text x="684" y="396" font-family="ui-monospace, monospace" font-size="11.5" fill="#7be0a7">findings (offline rule):</text>
+  <text x="684" y="416" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  category:   fingerprinting</text>
+  <text x="684" y="436" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  confidence: high</text>
+  <text x="684" y="456" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  matched:    78 baseline</text>
+  <text x="684" y="476" font-family="ui-monospace, monospace" font-size="11.5" fill="#e4f3fc">  additional: ["future"]</text>
+</svg>

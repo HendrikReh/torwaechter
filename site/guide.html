@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User guide · Torwächter</title>
+  <meta name="description" content="How to record, inspect, filter, audit, compare, and export local HTTP and HTTPS traffic with Torwächter on macOS 15+.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="canonical" href="https://hendrikreh.github.io/torwaechter/guide.html">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="User guide · Torwächter">
+  <meta property="og:description" content="How to record, inspect, filter, audit, compare, and export local HTTP and HTTPS traffic with Torwächter on macOS 15+.">
+  <meta property="og:url" content="https://hendrikreh.github.io/torwaechter/guide.html">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="wrap bar">
+      <a href="index.html" class="brand"><img src="assets/mark.svg" alt="" width="36" height="36">Torwächter</a>
+      <nav class="main" aria-label="Main">
+        <a href="index.html#how-it-works">How it works</a>
+        <a href="index.html#architecture">Architecture</a>
+        <a href="guide.html" aria-current="page">User guide</a>
+        <a href="index.html#docs">Docs</a>
+      </nav>
+      <a class="github" href="https://github.com/HendrikReh/torwaechter">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.38c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.38-1.34-1.75-1.34-1.75-1.09-.75.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.8 1.3 3.49.99.1-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.31-.54-1.53.12-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.3-1.55 3.3-1.23 3.3-1.23.66 1.65.24 2.87.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.82 1.1.82 2.23v3.29c0 .32.22.69.82.58A12 12 0 0 0 12 .5Z"/></svg>
+        GitHub <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>
+      </a>
+    </div>
+  </header>
+
+  <div class="wrap guide">
+    <nav class="toc" aria-label="On this page">
+      <details open>
+        <summary class="eyebrow">On this page</summary>
+        <ol>
+          <li><a href="#install">Build and start</a></li>
+          <li><a href="#profiles">Recording profiles</a></li>
+          <li><a href="#https">Explicit HTTPS inspection</a></li>
+          <li><a href="#mixed-clients">Mixed clients &amp; shutdown</a></li>
+          <li><a href="#coverage">Coverage &amp; diagnostics</a></li>
+          <li><a href="#filtering">Filter and search</a></li>
+          <li><a href="#audit">Audit &amp; compare</a></li>
+          <li><a href="#export">Export, import &amp; plugins</a></li>
+          <li><a href="#storage">Encryption &amp; retention</a></li>
+          <li><a href="#inspector">Native inspector &amp; monitor</a></li>
+          <li><a href="#developers">Developers &amp; testers</a></li>
+          <li><a href="#limits">Operational limits</a></li>
+        </ol>
+      </details>
+    </nav>
+
+    <main id="main" class="article">
+      <h1>User guide</h1>
+      <p>Torwächter is a local, consent-based HTTP and HTTPS privacy inspector for macOS 15+. It pairs a Rust loopback proxy and encrypted SQLCipher store with a native SwiftUI inspector.</p>
+      <div class="callout"><strong>Explicit consent only.</strong> Torwächter binds strictly to <code>127.0.0.1</code>. It never changes system proxy settings, installs trusted certificates, or bypasses certificate pinning. Only inspect software and accounts you are authorized to test.</div>
+
+      <section id="install">
+        <h2>Build and start</h2>
+        <p>You need macOS 15+, Xcode Command Line Tools, CMake, Python 3, and a current stable <a href="https://rustup.rs">Rust</a> toolchain. The primary release target is Apple Silicon.</p>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code>git clone https://github.com/HendrikReh/torwaechter.git
+cd torwaechter
+export MACOSX_DEPLOYMENT_TARGET=15.0 CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked
+target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile audit</code></pre>
+        </div>
+        <p>The first output line is JSON containing the listening <code>port</code> (default <code>8877</code>) and <code>session</code> ID. Point a consenting client at <code>http://127.0.0.1:8877</code>, capture your scenario, restore the client’s routing, and press <strong>Ctrl-C</strong> to drain active connections and flush the database.</p>
+        <p>Run <code>swift run Torwaechter</code> to launch the native inspector, or <code>scripts/package-local.sh</code> to package an ad-hoc signed <code>Torwaechter.app</code> bundle under <code>target/dist/</code>.</p>
+      </section>
+
+      <section id="profiles">
+        <h2>Recording profiles &amp; redaction</h2>
+        <p>Select how much detail is kept with <code>--profile</code>:</p>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Profile</th><th scope="col">Stored fields</th><th scope="col">When to use</th></tr></thead>
+          <tbody>
+            <tr><td><code>metadata</code></td><td>Host, timing, status, byte counts, and coverage only. Paths, queries, headers, and bodies are omitted.</td><td>Sensitive applications where only connection metadata is appropriate.</td></tr>
+            <tr><td><code>audit</code></td><td>Paths, ordered query keys, safe header allowlist, and JSON structural shape (leaf values replaced with <code>[withheld]</code>).</td><td>Default mode for privacy and telemetry audits without keeping raw payload values.</td></tr>
+            <tr><td><code>developer</code></td><td>Sanitized query values, safe headers, and structured JSON/form bodies up to 256 KiB.</td><td>API debugging in isolated lab or development accounts.</td></tr>
+            <tr><td><code>custom</code></td><td>Retains values only for field names passed via <code>--include</code>.</td><td>Narrowly scoped audits where only named fields are approved.</td></tr>
+          </tbody>
+        </table></div>
+        <p>Use <code>--redact name1,name2</code> to exclude additional fields in any profile. Built-in credential exclusions (<code>auth</code>, <code>cookie</code>, <code>password</code>, <code>token</code>, <code>apikey</code>, <code>secret</code>, <code>session</code>, <code>jwt</code>, PEM blocks, and URLs) always win, even if named in <code>--include</code>.</p>
+        <p>Redaction is heuristic. Paths, custom parameter names, and unrecognized keys can still contain personal data. Use <code>metadata</code> for sensitive accounts.</p>
+      </section>
+
+      <section id="https">
+        <h2>Explicit HTTPS inspection</h2>
+        <p>Standard HTTPS <code>CONNECT</code> requests stay end-to-end encrypted opaque tunnels (<code>coverage: "tunnel"</code>) with host, timing, and byte counts only. To inspect specific hosts for a test client you control, list exact hostnames (wildcards are rejected) with one of two session certificate modes:</p>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code># Mode 1: Ephemeral 24-hour session CA (public certificate only)
+torwaechter --db "$HOME/torwaechter.db" record --profile audit \
+  --inspect example.test --ca-out session.pem
+
+# Mode 2: Self-signed non-CA server leaf certificate for direct trust
+torwaechter --db "$HOME/torwaechter.db" record --profile audit \
+  --inspect example.test,api.example.test --leaf-out server.pem</code></pre>
+        </div>
+        <ul>
+          <li><strong>Memory-only keys:</strong> The signing key is dropped before the listener starts, the leaf private key never leaves RAM, and the certificate expires in 24 hours.</li>
+          <li><strong>Chromium on macOS:</strong> Chromium skips macOS trust entries that contain a hostname policy string; <code>--leaf-out</code> writes a non-CA leaf with exact Subject Alternative Names for direct SSL trust.</li>
+          <li><strong>Upstream verification:</strong> Upstream servers are always verified against public roots, or exclusively against a lab root given with <code>--upstream-ca origin.pem</code>.</li>
+          <li><strong>Clean up afterwards:</strong> Remove temporary trust from the test client and delete the public <code>.pem</code> file when the session ends.</li>
+        </ul>
+      </section>
+
+      <section id="mixed-clients">
+        <h2>Mixed TLS clients, drain, and settling</h2>
+        <p>When several clients share one host and only some accept an inspection certificate, add <code>--tunnel-without-user-agent HOST</code> (for hosts also listed in <code>--inspect</code>) to tunnel headerless <code>CONNECT</code> requests end-to-end while inspecting consenting requests:</p>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code>torwaechter --db "$HOME/torwaechter.db" record --profile custom \
+  --inspect api.example.test --leaf-out session.pem \
+  --tunnel-without-user-agent api.example.test \
+  --drain-ms 60000 --settle-ms 150000</code></pre>
+        </div>
+        <ul>
+          <li><strong>Graceful drain (<code>--drain-ms</code>):</strong> On <code>SIGINT</code> or <code>SIGTERM</code>, Torwächter closes the listener and waits up to <code>--drain-ms</code> (default 2,000 ms, max 120,000 ms) for open exchanges and relays to finish.</li>
+          <li><strong>Passive settling (<code>--settle-ms</code>):</strong> After restoring client routing, send <code>SIGUSR1</code> once. Torwächter leaves sockets open and emits a JSON <code>settle</code> line once selected tunnels have been quiet for one uninterrupted second (or when the deadline expires).</li>
+          <li><strong>Bounded reset cleanup:</strong> After a TCP reset on one half of a tunnel, Torwächter sends <code>FIN</code> to the surviving side and discards up to 64 KiB of late data for up to 250 ms to avoid secondary resets while preserving the primary error and accurate forwarded byte counts.</li>
+        </ul>
+      </section>
+
+      <section id="coverage">
+        <h2>Coverage &amp; diagnostics</h2>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Coverage</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><span class="tag pass">inspected</span></td><td>HTTP or inspected HTTPS exchange recorded under the active profile.</td></tr>
+            <tr><td><span class="tag incomplete">tunnel</span></td><td>Opaque HTTPS <code>CONNECT</code> relay that completed cleanly.</td></tr>
+            <tr><td><span class="tag pass">tls-established</span></td><td>Client TLS handshake succeeded on an inspected host.</td></tr>
+            <tr><td><span class="tag review">tls-handshake-failed</span></td><td>Client TLS handshake failed; inspect <code>tls_failure</code> and <code>tls_progress</code>.</td></tr>
+            <tr><td><span class="tag incomplete">connect-closed-before-tls</span></td><td>Client closed the tunnel before sending any TLS bytes.</td></tr>
+            <tr><td><span class="tag block">tunnel-error</span></td><td>Socket failure during relay; <code>tunnel_failure</code> records side, operation, error kind, and EOF flags.</td></tr>
+            <tr><td><span class="tag review">tunnel-drain-timeout</span></td><td>Relay stayed open past the shared <code>--drain-ms</code> shutdown deadline.</td></tr>
+            <tr><td><span class="tag block">upstream-error</span></td><td>Upstream connection or certificate verification failed.</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <section id="filtering">
+        <h2>Filter and search</h2>
+        <p>Use <code>list</code> to query newest records first as JSON Lines (never publish raw <code>list</code> output directly):</p>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code>torwaechter --db "$HOME/torwaechter.db" list \
+  --filter 'method == GET and host endswith "example.test" and duration &gt; 200ms'
+torwaechter --db "$HOME/torwaechter.db" list --filter 'text matches "beacon"'</code></pre>
+        </div>
+        <ul>
+          <li><strong>String fields</strong> (<code>==</code>, <code>!=</code>, <code>contains</code>, <code>endswith</code>): <code>method</code>, <code>host</code>, <code>path</code>, <code>coverage</code>, <code>protocol</code>, <code>privacy.category</code>, <code>session</code>, <code>text</code>.</li>
+          <li><strong>Indexed full-text search:</strong> One <code>text matches "phrase"</code> clause per query uses SQLite FTS5; <code>text contains</code> scans hydrated bodies as well.</li>
+          <li><strong>Numeric fields</strong> (<code>==</code>, <code>!=</code>, <code>&gt;</code>, <code>&lt;</code>, <code>&gt;=</code>, <code>&lt;=</code>): <code>response.status</code>, <code>duration</code> (<code>ms</code>, <code>s</code>), <code>request.size</code> and <code>response.size</code> (bytes, <code>KB</code>, <code>MB</code>).</li>
+        </ul>
+      </section>
+
+      <section id="audit">
+        <h2>Audit &amp; compare</h2>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code>torwaechter --db "$HOME/torwaechter.db" audit --session SESSION_ID [--rules extra.json]
+torwaechter --db "$HOME/torwaechter.db" compare FIRST_SESSION SECOND_SESSION</code></pre>
+        </div>
+        <p><code>audit</code> matches built-in rules (<code>src/rules.json</code>) and optional local <code>--rules</code> offline, reporting up to 1,000 findings alongside coverage, <code>tls_failures</code>, <code>peer_closures</code>, and <code>tunnel_resets</code>. <code>compare</code> groups two sessions by route and classifies query keys as <code>added</code>, <code>removed</code>, <code>stable</code>, <code>changed</code>, or <code>withheld</code>.</p>
+      </section>
+
+      <section id="export">
+        <h2>Export, import &amp; Wasm plugins</h2>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code># Preview redaction policy (omit --out)
+torwaechter --db "$HOME/torwaechter.db" export --session ID --format html
+
+# Write a sanitized HTML report
+torwaechter --db "$HOME/torwaechter.db" export --session ID --format html --out report.html
+
+# Full-fidelity encrypted local archive (separate key, >= 16 chars)
+TORWAECHTER_ARCHIVE_KEY="separate-strong-passphrase" \
+  torwaechter --db "$HOME/torwaechter.db" export --session ID --format archive --out backup.db
+
+# Run a sandboxed numeric Wasm analyzer
+torwaechter --db "$HOME/torwaechter.db" plugin analyzer.wasm --session ID</code></pre>
+        </div>
+        <p>Supported public formats are <code>json</code>, <code>jsonl</code>, <code>har</code>, <code>csv</code>, and <code>html</code>. Public exports strip bodies, headers, and raw values, and replace hosts/paths with <code>redacted.invalid/</code> unless you pass <code>--keep-routes</code>. Review metadata before sharing.</p>
+        <p>Wasm modules export <code>analyze(i32, i64, i64, i32) -&gt; i32</code> with zero host imports, a 4 MiB memory limit, and fuel bounds across up to 10,000 records.</p>
+      </section>
+
+      <section id="storage">
+        <h2>Encryption &amp; retention</h2>
+        <p>SQLCipher encrypts the local database using a random key stored in macOS Keychain per absolute path. For isolated automation without Keychain entries, provide <code>TORWAECHTER_PASSPHRASE</code> before creating the store. Bodies larger than 16 KiB are stored in separate AES-GCM envelopes. Retention defaults to 30 days (<code>--days</code>) or 10,000 MB (<code>--quota-mb</code>). Permanently delete any session with <code>torwaechter delete SESSION_ID</code>.</p>
+      </section>
+
+      <section id="inspector">
+        <h2>Native inspector &amp; optional connection monitor</h2>
+        <p>Launch the SwiftUI app with <code>swift run Torwaechter</code> or build a local bundle via <code>scripts/package-local.sh</code>. Use <strong>Record</strong> (⌘R) to review profile and host settings, <strong>Pause display</strong> to freeze the view while recording continues, and <strong>Audit and compare</strong> to inspect session reports. Saved filters live in user preferences—do not put secrets in filter strings.</p>
+        <p>The optional Network Extension connection monitor requires Apple provisioning profiles and user approval (<code>WITH_EXTENSION=1</code>). It observes connection starts for specifically selected signed binaries without redirecting traffic into the proxy.</p>
+      </section>
+
+      <section id="developers">
+        <h2>For developers &amp; testers</h2>
+        <ul>
+          <li><a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/developer-guide.md">Developer guide</a> — Module map, custom rule schema, Wasm ABI, signing, and packaging.</li>
+          <li><a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/testing-guide.md">Testing guide</a> — Full <code>scripts/verify-local.sh</code> release gate, loopback test suites, and benchmarks.</li>
+          <li><a href="https://github.com/HendrikReh/torwaechter/blob/master/ARCHITECTURE.md">Architecture</a> &amp; <a href="https://github.com/HendrikReh/torwaechter/blob/master/LOCAL-VALIDATION.md">Apple Silicon validation</a>.</li>
+        </ul>
+      </section>
+
+      <section id="limits">
+        <h2>Operational limits</h2>
+        <p>Any local process able to reach <code>127.0.0.1</code> can connect to the proxy; client presets configure policies rather than authenticating callers. Torwächter cannot observe traffic that bypasses the proxy, and a clean capture or opaque tunnel does not prove absence of collection. Always quit test clients, restore proxy settings, and remove temporary session certificates when finished.</p>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <div class="wrap">
+      <a href="#top" class="brand"><img src="assets/mark.svg" alt="" width="36" height="36">Torwächter</a>
+      <span>© 2026 Hendrik Reh</span>
+      <a href="index.html">Home</a>
+      <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/developer-guide.md">Developer guide</a>
+      <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/testing-guide.md">Testing guide</a>
+      <a href="https://github.com/HendrikReh/torwaechter/issues">Issues</a>
+      <a href="https://github.com/HendrikReh/torwaechter/blob/master/LICENSE">Apache-2.0 license</a>
+    </div>
+  </footer>
+  <div role="status" class="status"></div>
+</body>
+</html>
