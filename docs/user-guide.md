@@ -137,7 +137,7 @@ torwaechter --db "$HOME/torwaechter.db" list \
 
 Join conditions with ` and `.
 
-- **String fields** (`==`, `!=`, `contains`, `endswith`): `method`, `host`, `path`, `coverage`, `protocol`, `privacy.category`, `session`, `text`
+- **String fields** (`==`, `!=`, `contains`, `endswith`): `method`, `host`, `path`, `coverage`, `protocol`, `privacy.category`, `session`, `app`, `process`, `text`
 - **Full-text indexed search** (at most one per query): `text matches "phrase"` (uses SQLite FTS5 over indexed summary fields; `text contains` performs a substring scan including hydrated bodies)
 - **Numeric fields** (`==`, `!=`, `>`, `<`, `>=`, `<=`):
   - `response.status`
@@ -147,6 +147,17 @@ Join conditions with ` and `.
 ---
 
 ## Auditing, Comparing, Exporting, and Plugins
+
+### Session Statistics (`stats`)
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" stats \
+  --session SESSION_ID \
+  --app "Claude Code" \
+  --bucket-ms 5000
+```
+
+Aggregates 100% of matching SQLCipher records (without the 250-row display limit) into per-app, per-category, per-host directional byte counts (split by inspected vs. opaque tunnel), and time-bucketed outbound/inbound series. Combine `record --live-progress` to stream periodic non-persistent `inflight` byte counters for active SSE streams and tunnels on stdout.
 
 ### Privacy Audit
 
@@ -212,5 +223,9 @@ torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 
 ## Native SwiftUI Inspector & Optional Network Extension
 
-- **Inspector (`swift run Torwaechter`):** Launches the CLI as a child process, displays up to 250 recent matching exchanges, supports saved local filters (stored in user preferences — avoid putting secrets in filter strings), includes a toolbar Light/Dark theme toggle (plus a System / Light / Dark menu bar selector), lets you pause display updates while recording continues, and opens the **Audit and compare** and detached **Exchange** windows. Stores sessions under `~/Library/Application Support/Torwaechter`.
+- **Inspector (`swift run Torwaechter`):** Launches the CLI as a child process with `--live-progress`, groups observed local traffic by app in the sidebar (**Apps** + **Sessions** + **Saved filters**), and provides three coordinated modes in the main window:
+  - **Visualize:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, category badges), mirrored bidirectional timeline with clickable finding/error markers, live in-flight stream pill, and a privilege-free `libproc` **Direct (unproxied) sockets** bypass indicator.
+  - **Exchanges:** Filterable table of up to 250 recent matching exchanges paired with a 3-tab detail inspector (**What Left** with a 78-field fingerprinting baseline grid, **Connection & Trust**, and **Raw JSON**).
+  - **Compare:** Side-by-side session delta cards, newly contacted host highlights, Swift Charts host delta graph, and route-grouped field stability badges (`stable`, `changed`, `added`, `removed`, `withheld`).
+  - **Scoped Launcher & Presets:** Record sheet presets for **Claude Code (CLI)** (auto-selecting `--ca-out` for `NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE`), **Claude Desktop** (auto-selecting `--leaf-out` + `--tunnel-without-user-agent`), and custom `.app`/CLI binaries, with one-click **Copy Launch Command** and **Open Scoped Terminal**, plus a toolbar Light/Dark theme toggle. Stores sessions under `~/Library/Application Support/Torwaechter`.
 - **Optional Connection Monitor:** Requires a signed, provisioned build with Apple Network Extension entitlements (`WITH_EXTENSION=1`) installed under `/Applications` and approved by the user. It observes connection starts for specifically selected signed binaries (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.

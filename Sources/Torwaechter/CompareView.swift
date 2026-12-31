@@ -16,6 +16,7 @@ struct HostDeltaEntry: Identifiable, Sendable, Equatable {
 private struct HostDeltaBarPoint: Identifiable {
     let id: String
     let host: String
+    let slot: String
     let sessionLabel: String
     let bytes: Int
     let isNew: Bool
@@ -131,6 +132,7 @@ struct CompareView: View {
             pts.append(HostDeltaBarPoint(
                 id: "\(entry.host)-A",
                 host: entry.host,
+                slot: "A",
                 sessionLabel: "Session A",
                 bytes: entry.bytesA,
                 isNew: false
@@ -138,6 +140,7 @@ struct CompareView: View {
             pts.append(HostDeltaBarPoint(
                 id: "\(entry.host)-B",
                 host: entry.host,
+                slot: "B",
                 sessionLabel: entry.isNewInB ? "Session B (New Host)" : "Session B",
                 bytes: entry.bytesB,
                 isNew: entry.isNewInB
@@ -269,7 +272,7 @@ struct CompareView: View {
                                     x: .value("Bytes", pt.bytes),
                                     y: .value("Host", pt.host)
                                 )
-                                .position(by: .value("Session", pt.sessionLabel))
+                                .position(by: .value("Slot", pt.slot))
                                 .foregroundStyle(by: .value("Session", pt.sessionLabel))
                                 .cornerRadius(3)
                             }

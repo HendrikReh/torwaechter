@@ -163,7 +163,7 @@ torwaechter --db "$HOME/torwaechter.db" record --profile audit \
 torwaechter --db "$HOME/torwaechter.db" list --filter 'text matches "beacon"'</code></pre>
         </div>
         <ul>
-          <li><strong>String fields</strong> (<code>==</code>, <code>!=</code>, <code>contains</code>, <code>endswith</code>): <code>method</code>, <code>host</code>, <code>path</code>, <code>coverage</code>, <code>protocol</code>, <code>privacy.category</code>, <code>session</code>, <code>text</code>.</li>
+          <li><strong>String fields</strong> (<code>==</code>, <code>!=</code>, <code>contains</code>, <code>endswith</code>): <code>method</code>, <code>host</code>, <code>path</code>, <code>coverage</code>, <code>protocol</code>, <code>privacy.category</code>, <code>session</code>, <code>app</code>, <code>process</code>, <code>text</code>.</li>
           <li><strong>Indexed full-text search:</strong> One <code>text matches "phrase"</code> clause per query uses SQLite FTS5; <code>text contains</code> scans hydrated bodies as well.</li>
           <li><strong>Numeric fields</strong> (<code>==</code>, <code>!=</code>, <code>&gt;</code>, <code>&lt;</code>, <code>&gt;=</code>, <code>&lt;=</code>): <code>response.status</code>, <code>duration</code> (<code>ms</code>, <code>s</code>), <code>request.size</code> and <code>response.size</code> (bytes, <code>KB</code>, <code>MB</code>).</li>
         </ul>
@@ -207,7 +207,7 @@ torwaechter --db "$HOME/torwaechter.db" plugin analyzer.wasm --session ID</code>
 
       <section id="inspector">
         <h2>Native inspector &amp; optional connection monitor</h2>
-        <p>Launch the SwiftUI app with <code>swift run Torwaechter</code> or build a local bundle via <code>scripts/package-local.sh</code>. Use <strong>Record</strong> (⌘R) to review profile and host settings, <strong>Pause display</strong> to freeze the view while recording continues, the toolbar <strong>Light / Dark</strong> button (or menu bar <strong>Appearance</strong> submenu) to switch themes, and <strong>Audit and compare</strong> to inspect session reports. Saved filters live in user preferences—do not put secrets in filter strings.</p>
+        <p>Launch the SwiftUI app with <code>swift run Torwaechter</code> or build a local bundle via <code>scripts/package-local.sh</code>. The main window offers three coordinated modes — <strong>Visualize</strong> (Swift Charts directional host flow, mirrored timeline, live in-flight pill, and privilege-free <code>libproc</code> direct-bypass counter), <strong>Exchanges</strong> (filterable table plus a 3-tab detail inspector with a 78-field fingerprinting baseline grid), and <strong>Compare</strong> (session deltas and field-stability badges). Use <strong>Record</strong> (⌘R) for scoped presets (Claude Code CLI with <code>--ca-out</code>, Claude Desktop with <code>--leaf-out</code>, or custom apps) with one-click terminal launch, and switch Light/Dark themes from the toolbar or menu bar.</p>
         <p>The optional Network Extension connection monitor requires Apple provisioning profiles and user approval (<code>WITH_EXTENSION=1</code>). It observes connection starts for specifically selected signed binaries without redirecting traffic into the proxy.</p>
       </section>
 

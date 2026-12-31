@@ -52,7 +52,8 @@ swift test
 ```
 
 Runs `tests/InspectorTests/`:
-- `InspectorUI.swift` — AppKit/SwiftUI view rendering and filter syntax highlighting
+- `InspectorUI.swift` — AppKit/SwiftUI view rendering, Light/Dark theme toggle, and filter syntax highlighting
+- `VisualizerTests.swift` — `StatsReport`, `InFlightSnapshot`, `CompareRouteRow`, `ScopedLauncher` presets, `DirectSocketWatcher` process-tree filtering, `DetailInspector` 78-field baseline grid, and Light/Dark offscreen rendering of `VisualizeView`, `CompareView`, and `DetailInspector`
 - `Rows.swift` — Exchange row decoding, formatting, and saved filter persistence
 - `ScopeTests.swift` — `FlowPolicy` binary identity checks (signing identifier, build hash, UID enforcement, rejection of missing identity)
 
