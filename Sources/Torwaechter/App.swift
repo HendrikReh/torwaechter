@@ -5,27 +5,30 @@ import SwiftUI
     @StateObject private var model = Recorder()
     @Environment(\.openWindow) private var openWindow
     var body: some Scene {
-        Window("Torwächter", id:"traffic") {
-            Dashboard(model:model)
+        Window("Torwächter", id: "traffic") {
+            Dashboard(model: model)
                 .preferredColorScheme(model.appearance.colorScheme)
-                .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in monitor.stop(); model.shutdown() }
-        }.defaultSize(width:1250,height:760)
-        Window("Connection monitor",id:"monitor") {
-            MonitoringView(monitor:monitor).preferredColorScheme(model.appearance.colorScheme)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    monitor.stop()
+                    model.shutdown()
+                }
+        }.defaultSize(width: 1360, height: 820)
+        Window("Connection monitor", id: "monitor") {
+            MonitoringView(monitor: monitor).preferredColorScheme(model.appearance.colorScheme)
         }
-        Window("Audit and compare",id:"reports") {
-            Reports(model:model).preferredColorScheme(model.appearance.colorScheme)
+        Window("Audit and compare", id: "reports") {
+            Reports(model: model).preferredColorScheme(model.appearance.colorScheme)
         }
-        Window("Exchange",id:"detail") {
-            Details(model:model).frame(minWidth:480,minHeight:420).preferredColorScheme(model.appearance.colorScheme)
+        Window("Exchange", id: "detail") {
+            Details(model: model).frame(minWidth: 480, minHeight: 420).preferredColorScheme(model.appearance.colorScheme)
         }
-        MenuBarExtra("Torwächter",systemImage:model.running ? "record.circle.fill":"shield") {
-            Button("Connection monitor…") { openWindow(id:"monitor") }
-            Button("Show Traffic") { openWindow(id:"traffic"); NSApp.activate(ignoringOtherApps:true) }
+        MenuBarExtra("Torwächter", systemImage: model.running ? "record.circle.fill" : "shield") {
+            Button("Connection monitor…") { openWindow(id: "monitor") }
+            Button("Show Traffic") { openWindow(id: "traffic"); NSApp.activate(ignoringOtherApps: true) }
             if model.running { Button("Stop Recording") { model.stop() } }
             Divider()
             Menu("Appearance") {
-                ForEach(AppearanceMode.allCases, id:\.self) { mode in
+                ForEach(AppearanceMode.allCases, id: \.self) { mode in
                     Button {
                         model.appearance = mode
                     } label: {
@@ -42,13 +45,7 @@ import SwiftUI
 struct Details: View {
     @ObservedObject var model: Recorder
     var body: some View {
-        if let item = model.current {
-            ScrollView([.vertical,.horizontal]) {
-                Text(item.details).font(.system(.caption,design:.monospaced)).textSelection(.enabled).padding()
-            }
-        } else {
-            ContentUnavailableView("Select an exchange", systemImage:"sidebar.right")
-        }
+        DetailInspector(model: model)
     }
 }
 
@@ -56,122 +53,388 @@ struct Dashboard: View {
     @ObservedObject var model: Recorder
     @Environment(\.openWindow) var openWindow
     @Environment(\.colorScheme) private var colorScheme
-    @State private var setup=false
-    var sessions:[String] { Array(Set(model.rows.map(\.session))).sorted() }
+    @State private var setup = false
+    @State private var copiedCommand = false
+
+    private let filterSuggestions = [
+        "app == \"Claude Code\"",
+        "process == claude",
+        "privacy.category == fingerprinting",
+        "response.status >= 400",
+        "method == GET",
+        "method == POST",
+        "duration > 500ms",
+        "coverage == tunnel",
+        "text matches event"
+    ]
+
     var body: some View {
         NavigationSplitView {
-            List(selection:$model.session) {
+            List {
+                Section("Apps") {
+                    SidebarRowButton(
+                        title: "All Apps",
+                        systemImage: "square.grid.2x2",
+                        selected: model.selectedApp == nil,
+                        trailingText: model.effectiveStats.records > 0 ? ByteFormatter.format(model.effectiveStats.totalBytes) : nil,
+                        findingCount: 0
+                    ) {
+                        model.selectedApp = nil
+                        Task { await model.reload(force: true) }
+                    }
+
+                    ForEach(model.allApps) { app in
+                        SidebarRowButton(
+                            title: app.app,
+                            systemImage: app.app == "Claude Code" ? "terminal" : "app.fill",
+                            selected: model.selectedApp == app.app,
+                            trailingText: ByteFormatter.format(app.totalBytes),
+                            findingCount: app.findings
+                        ) {
+                            model.selectedApp = (model.selectedApp == app.app) ? nil : app.app
+                            Task { await model.reload(force: true) }
+                        }
+                    }
+                }
+
                 Section("Sessions") {
-                    Button("All recent traffic") { model.session=nil }.buttonStyle(.plain)
-                    ForEach(sessions,id:\.self) { s in Label(s,systemImage:"clock").tag(s) }
+                    SidebarRowButton(
+                        title: "All recent traffic",
+                        systemImage: "tray.full",
+                        selected: model.session == nil,
+                        trailingText: nil,
+                        findingCount: 0
+                    ) {
+                        model.session = nil
+                        Task { await model.reload(force: true) }
+                    }
+
+                    ForEach(model.sessions, id: \.self) { s in
+                        SidebarRowButton(
+                            title: s,
+                            systemImage: "clock",
+                            selected: model.session == s,
+                            trailingText: nil,
+                            findingCount: 0
+                        ) {
+                            model.session = (model.session == s) ? nil : s
+                            Task { await model.reload(force: true) }
+                        }
+                    }
                 }
+
                 Section("Saved filters") {
-                    ForEach(model.saved,id:\.self) { query in
-                        Button { model.filter=query } label: {
-                            Text(highlightedQuery(query)).font(.system(.caption,design:.monospaced))
-                        }.buttonStyle(.plain).accessibilityLabel("Apply filter "+query)
+                    if model.saved.isEmpty {
+                        Text("No saved filters")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.saved, id: \.self) { query in
+                            Button {
+                                model.filter = query
+                                Task { await model.reload(force: true) }
+                            } label: {
+                                Text(highlightedQuery(query)).font(.system(.caption, design: .monospaced))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Apply filter " + query)
+                        }
                     }
                 }
-            }.navigationSplitViewColumnWidth(min:170,ideal:210)
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 235)
         } content: {
-            VStack(alignment:.leading,spacing:8) {
-                HStack {
-                    TextField("Filter exchanges",text:$model.filter)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityHint("Enter a field, operator and value. Join conditions with and.")
-                        .textInputSuggestions {
-                            ForEach(["method == GET","response.status >= 400","privacy.category == fingerprinting","text matches event","coverage == tunnel"].filter { $0.hasPrefix(model.filter) },id:\.self) { Text($0) }
+            VStack(alignment: .leading, spacing: 8) {
+                // Top Mode Switcher + Shared Filter Bar
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        Picker("View mode", selection: $model.viewMode) {
+                            ForEach(ViewMode.allCases) { mode in
+                                Label(mode.title, systemImage: mode.systemImage).tag(mode)
+                            }
                         }
-                        .onSubmit { model.error="";Task { await model.reload() } }
-                    Menu {
-                        ForEach(["privacy.category == fingerprinting","response.status >= 400","method == POST","duration > 500ms","coverage == tunnel"],id:\.self) { q in
-                            Button(q) { model.filter=q }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 340)
+
+                        if let app = model.selectedApp {
+                            ActiveScopeChip(label: "App: \(app)") {
+                                model.selectedApp = nil
+                                Task { await model.reload(force: true) }
+                            }
                         }
-                        Button("Save filter") { model.save() }
-                    } label: { Image(systemName:"line.3.horizontal.decrease.circle") }
-                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Filter suggestions and saved filters")
-                }.padding(.horizontal)
-                Table(model.rows.filter { model.session == nil || $0.session == model.session },selection:$model.selected) {
-                    TableColumn("Method",value:\.method).width(72)
-                    TableColumn("Destination") { r in
-                        VStack(alignment:.leading) {
-                            Text(r.host).fontWeight(.medium)
-                            Text(r.path.isEmpty ? r.coverage:r.path).font(.caption).foregroundStyle(.secondary)
+                        if let sid = model.session {
+                            ActiveScopeChip(label: "Session: \(sid)") {
+                                model.session = nil
+                                Task { await model.reload(force: true) }
+                            }
                         }
+                        Spacer()
                     }
-                    TableColumn("Status") { r in
-                        Text(r.status == 0 ? "—":String(r.status)).foregroundStyle(r.status>=400 ? Color.red:.primary)
-                    }.width(55)
-                    TableColumn("Time") { r in Text("\(r.duration) ms").monospacedDigit() }.width(80)
+
+                    HStack {
+                        TextField("Filter exchanges (e.g. app == \"Claude Code\" and privacy.category == fingerprinting)", text: $model.filter)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityHint("Enter a field, operator and value. Join conditions with and.")
+                            .textInputSuggestions {
+                                ForEach(filterSuggestions.filter { $0.hasPrefix(model.filter) }, id: \.self) { Text($0) }
+                            }
+                            .onSubmit {
+                                model.error = ""
+                                Task { await model.reload(force: true) }
+                            }
+                        if !model.filter.isEmpty {
+                            Button {
+                                model.filter = ""
+                                Task { await model.reload(force: true) }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Clear filter")
+                        }
+                        Menu {
+                            ForEach(filterSuggestions, id: \.self) { q in
+                                Button(q) {
+                                    model.filter = q
+                                    Task { await model.reload(force: true) }
+                                }
+                            }
+                            Divider()
+                            Button("Save filter") { model.save() }
+                        } label: {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .accessibilityLabel("Filter suggestions and saved filters")
+                    }
                 }
-                HStack {
-                    Circle().fill(model.running ? Color.red:.secondary).frame(width:8,height:8)
-                    Text(model.running ? "127.0.0.1:\(model.port)":"Idle")
-                    if let url=model.rootURL, let expiry=model.expires {
-                        Button("Show certificate") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                        Text("Expires "+expiry.formatted(date:.abbreviated,time:.shortened))
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+
+                // Active Center View Mode
+                Group {
+                    switch model.viewMode {
+                    case .visualize:
+                        VisualizeView(model: model) {
+                            openRecordSetup()
+                        }
+                    case .exchanges:
+                        ExchangesTableView(model: model)
+                    case .compare:
+                        CompareView(model: model)
                     }
-                    Text(model.message).lineLimit(2).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Divider()
+
+                // Bottom Status & Scoped Launch Bar
+                HStack(spacing: 8) {
+                    Circle().fill(model.running ? Color.red : Color.secondary).frame(width: 8, height: 8)
+                    Text(model.running ? "127.0.0.1:\(model.port)" : "Idle")
+                        .monospacedDigit()
+                    if let url = model.rootURL, let expiry = model.expires {
+                        Button("Show certificate") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        Text("Expires " + expiry.formatted(date: .abbreviated, time: .shortened))
+                            .foregroundStyle(.secondary)
+                    }
+                    if model.running {
+                        Button(copiedCommand ? "Copied Command" : "Copy Launch Command", systemImage: copiedCommand ? "checkmark" : "doc.on.doc") {
+                            ScopedLauncher.copyToPasteboard(model.scopedLaunchCommand)
+                            copiedCommand = true
+                        }
+                        .controlSize(.small)
+                        Button("Open Scoped Terminal", systemImage: "terminal") {
+                            if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
+                                model.error = err
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    Text(model.message).lineLimit(1).textSelection(.enabled).foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(model.rows.count) / 250")
-                }.font(.caption).padding([.horizontal,.bottom],8)
-                if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).padding(.horizontal).textSelection(.enabled) }
-            }.navigationSplitViewColumnWidth(min:450,ideal:570)
+                    Text("\(model.visibleRows.count) / \(max(model.effectiveStats.records, model.visibleRows.count))")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .padding([.horizontal, .bottom], 8)
+
+                if !model.error.isEmpty {
+                    Text(model.error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                        .textSelection(.enabled)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 520, ideal: 680)
         } detail: {
-            Details(model:model).navigationSplitViewColumnWidth(min:280,ideal:400)
+            DetailInspector(model: model)
+                .navigationSplitViewColumnWidth(min: 320, ideal: 420)
         }
         .toolbar {
-            Button(model.running ? "Stop":"Record",systemImage:model.running ? "stop.fill":"record.circle") {
-                if model.running { model.stop() } else { model.loadProfile(for:model.appLabel); setup=true }
+            Button(model.running ? "Stop" : "Record", systemImage: model.running ? "stop.fill" : "record.circle") {
+                if model.running {
+                    model.stop()
+                } else {
+                    openRecordSetup()
+                }
             }.keyboardShortcut("r")
-            Button(model.paused ? "Resume display":"Pause display",systemImage:model.paused ? "play":"pause") {
+            Button(model.paused ? "Resume display" : "Pause display", systemImage: model.paused ? "play" : "pause") {
                 model.paused.toggle()
             }
-            Button("Audit and compare",systemImage:"chart.bar.doc.horizontal") { openWindow(id:"reports") }
-            Button("Detach inspector",systemImage:"macwindow.on.rectangle") { openWindow(id:"detail") }
-            Button(colorScheme == .dark ? "Light theme" : "Dark theme",
-                   systemImage: colorScheme == .dark ? "sun.max" : "moon") {
+            Button("Audit and compare", systemImage: "chart.bar.doc.horizontal") { openWindow(id: "reports") }
+            Button("Detach inspector", systemImage: "macwindow.on.rectangle") { openWindow(id: "detail") }
+            Button(
+                colorScheme == .dark ? "Light theme" : "Dark theme",
+                systemImage: colorScheme == .dark ? "sun.max" : "moon"
+            ) {
                 model.toggleAppearance(current: colorScheme)
             }
             .help("Switch between light and dark theme")
             .accessibilityLabel("Toggle light and dark theme")
         }
-        .sheet(isPresented:$setup) {
-            Form {
-                Text("Record a local session").font(.title2.bold())
-                Text("Only route clients you control. Any local process can use this port.").foregroundStyle(.secondary)
-                TextField("Port",text:$model.port)
-                TextField("Client preset",text:$model.appLabel,prompt:Text("Optional app name"))
-                    .onChange(of:model.appLabel) { _, value in model.loadProfile(for:value) }
-                Text("A preset configures this session. It does not restrict which local apps may connect.").font(.caption)
-                Picker("Profile",selection:$model.profile) {
-                    ForEach(["metadata","audit","developer","custom"],id:\.self) { Text($0.capitalized).tag($0) }
-                }
-                if model.profile == "custom" { TextField("Allowed fields",text:$model.include) }
-                TextField("Extra exclusions",text:$model.redactions)
-                TextField("Inspect HTTPS hosts",text:$model.hosts,prompt:Text("Optional, comma-separated"))
-                Text(model.hosts.isEmpty ? "HTTPS will remain encrypted." : "Create a temporary public root for the named hosts. Configure trust only in your selected test client. No system settings change.").font(.callout)
-                HStack {
-                    Button(model.appLabel.isEmpty ? "Save defaults":"Save preset") { model.rememberProfile() }
-                    Button("Cancel") { setup=false }.keyboardShortcut(.cancelAction)
-                    Spacer()
-                    Button("Start Recording") { setup=false;model.start() }.keyboardShortcut(.defaultAction)
-                }
-            }.formStyle(.grouped).frame(width:560,height:570).preferredColorScheme(model.appearance.colorScheme)
+        .sheet(isPresented: $setup) {
+            RecordSetupSheet(model: model, isPresented: $setup)
         }
         .task {
             while !Task.isCancelled {
                 await model.reload()
-                try? await Task.sleep(for:.seconds(2))
+                try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    private func openRecordSetup() {
+        if model.appLabel.isEmpty && model.hosts.isEmpty {
+            model.applyPreset(.claudeCode)
+        } else {
+            model.loadProfile(for: model.appLabel)
+        }
+        copiedCommand = false
+        setup = true
+    }
+}
+
+// MARK: - Exchanges Table View
+
+private struct ExchangesTableView: View {
+    @ObservedObject var model: Recorder
+
+    var body: some View {
+        Table(model.visibleRows, selection: $model.selected) {
+            TableColumn("Method", value: \.method).width(68)
+            TableColumn("App") { r in
+                Text(r.client?.app ?? "—")
+                    .font(.caption)
+                    .foregroundStyle(r.client == nil ? .secondary : .primary)
+                    .lineLimit(1)
+            }.width(min: 80, ideal: 105)
+            TableColumn("Destination") { r in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(r.host).fontWeight(.medium).lineLimit(1)
+                        if !r.findings.isEmpty {
+                            CategoryBadge(category: r.primaryCategory)
+                        }
+                    }
+                    Text(r.path.isEmpty ? r.coverage : r.path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            TableColumn("↑ / ↓") { r in
+                Text("\(ByteFormatter.format(r.requestBytes)) / \(ByteFormatter.format(r.responseBytes))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }.width(min: 100, ideal: 125)
+            TableColumn("Status") { r in
+                Text(r.status == 0 ? "—" : String(r.status))
+                    .foregroundStyle(r.status >= 400 || r.visibilityTier == .tlsFailed || r.visibilityTier == .tunnelError ? Color.red : Color.primary)
+                    .monospacedDigit()
+            }.width(52)
+            TableColumn("Time") { r in
+                Text("\(r.duration) ms").monospacedDigit()
+            }.width(72)
+        }
+    }
+}
+
+// MARK: - Sidebar Helper Views
+
+private struct SidebarRowButton: View {
+    let title: String
+    let systemImage: String
+    let selected: Bool
+    let trailingText: String?
+    let findingCount: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Label(title, systemImage: systemImage)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if findingCount > 0 {
+                    Text("\(findingCount)")
+                        .font(.caption2.bold().monospacedDigit())
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.2), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+                if let trailingText {
+                    Text(trailingText)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                selected ? Color.accentColor.opacity(0.18) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ActiveScopeChip: View {
+    let label: String
+    let onClear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.caption.bold())
+            Button(action: onClear) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.caption2)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Color.accentColor.opacity(0.15), in: Capsule())
+        .foregroundStyle(Color.accentColor)
     }
 }
 
 func highlightedQuery(_ query: String) -> AttributedString {
     var output = AttributedString()
     var slot = 0
-    for (index,token) in query.split(separator:" ",omittingEmptySubsequences:false).enumerated() {
+    for (index, token) in query.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
         if index > 0 { output += AttributedString(" ") }
         var fragment = AttributedString(String(token))
         if token == "and" {

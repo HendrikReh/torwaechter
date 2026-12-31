@@ -1,0 +1,695 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@testable import Torwaechter
+
+// MARK: - Rich Synthetic Claude Code / Sift Fixture Data
+
+enum SyntheticFixtures {
+    static let statsJSON = #"""
+    {
+      "records": 42,
+      "outbound_bytes": 186400,
+      "inbound_bytes": 614200,
+      "inspected_outbound_bytes": 148200,
+      "inspected_inbound_bytes": 542800,
+      "tunnel_outbound_bytes": 38200,
+      "tunnel_inbound_bytes": 71400,
+      "coverage": {
+        "inspected": 34,
+        "tunnel": 6,
+        "tls-handshake-failed": 1,
+        "tunnel-reset": 1
+      },
+      "tls_failures": {
+        "peer-closed": 1
+      },
+      "tunnel_resets": {
+        "origin": 1
+      },
+      "apps": [
+        {
+          "app": "Claude Code",
+          "requests": 36,
+          "outbound_bytes": 162400,
+          "inbound_bytes": 564200,
+          "findings": 14,
+          "processes": ["claude", "node"]
+        },
+        {
+          "app": "Claude",
+          "requests": 6,
+          "outbound_bytes": 24000,
+          "inbound_bytes": 50000,
+          "findings": 2,
+          "processes": ["Claude Helper"]
+        }
+      ],
+      "categories": [
+        {"category": "fingerprinting", "requests": 4, "outbound_bytes": 12400, "inbound_bytes": 3200},
+        {"category": "telemetry", "requests": 8, "outbound_bytes": 28600, "inbound_bytes": 9400},
+        {"category": "error-reporting", "requests": 2, "outbound_bytes": 6400, "inbound_bytes": 1200},
+        {"category": "configuration", "requests": 4, "outbound_bytes": 4800, "inbound_bytes": 18600},
+        {"category": "api", "requests": 18, "outbound_bytes": 112000, "inbound_bytes": 510400},
+        {"category": "other", "requests": 6, "outbound_bytes": 22200, "inbound_bytes": 71400}
+      ],
+      "hosts": [
+        {
+          "host": "api.anthropic.com",
+          "category": "api",
+          "requests": 22,
+          "inspected_requests": 20,
+          "tunnel_requests": 1,
+          "error_requests": 1,
+          "outbound_bytes": 128000,
+          "inbound_bytes": 519800,
+          "inspected_outbound_bytes": 122000,
+          "inspected_inbound_bytes": 510400,
+          "tunnel_outbound_bytes": 6000,
+          "tunnel_inbound_bytes": 9400,
+          "findings": 8
+        },
+        {
+          "host": "s-cdn.anthropic.com",
+          "category": "fingerprinting",
+          "requests": 4,
+          "inspected_requests": 4,
+          "tunnel_requests": 0,
+          "error_requests": 0,
+          "outbound_bytes": 12400,
+          "inbound_bytes": 3200,
+          "inspected_outbound_bytes": 12400,
+          "inspected_inbound_bytes": 3200,
+          "tunnel_outbound_bytes": 0,
+          "tunnel_inbound_bytes": 0,
+          "findings": 4
+        },
+        {
+          "host": "statsig.anthropic.com",
+          "category": "configuration",
+          "requests": 4,
+          "inspected_requests": 4,
+          "tunnel_requests": 0,
+          "error_requests": 0,
+          "outbound_bytes": 4800,
+          "inbound_bytes": 18600,
+          "inspected_outbound_bytes": 4800,
+          "inspected_inbound_bytes": 18600,
+          "tunnel_outbound_bytes": 0,
+          "tunnel_inbound_bytes": 0,
+          "findings": 2
+        },
+        {
+          "host": "o1158394.ingest.sentry.io",
+          "category": "error-reporting",
+          "requests": 2,
+          "inspected_requests": 2,
+          "tunnel_requests": 0,
+          "error_requests": 0,
+          "outbound_bytes": 6400,
+          "inbound_bytes": 1200,
+          "inspected_outbound_bytes": 6400,
+          "inspected_inbound_bytes": 1200,
+          "tunnel_outbound_bytes": 0,
+          "tunnel_inbound_bytes": 0,
+          "findings": 2
+        },
+        {
+          "host": "claude.ai",
+          "category": "telemetry",
+          "requests": 4,
+          "inspected_requests": 4,
+          "tunnel_requests": 0,
+          "error_requests": 0,
+          "outbound_bytes": 2600,
+          "inbound_bytes": 9400,
+          "inspected_outbound_bytes": 2600,
+          "inspected_inbound_bytes": 9400,
+          "tunnel_outbound_bytes": 0,
+          "tunnel_inbound_bytes": 0,
+          "findings": 2
+        },
+        {
+          "host": "github.com",
+          "category": "other",
+          "requests": 6,
+          "inspected_requests": 0,
+          "tunnel_requests": 5,
+          "error_requests": 1,
+          "outbound_bytes": 32200,
+          "inbound_bytes": 62000,
+          "inspected_outbound_bytes": 0,
+          "inspected_inbound_bytes": 0,
+          "tunnel_outbound_bytes": 32200,
+          "tunnel_inbound_bytes": 62000,
+          "findings": 0
+        }
+      ],
+      "timeline": [
+        {
+          "bucket_ms": 1735640000000,
+          "outbound_bytes": 24000,
+          "inbound_bytes": 82000,
+          "inspected_outbound_bytes": 24000,
+          "inspected_inbound_bytes": 82000,
+          "tunnel_outbound_bytes": 0,
+          "tunnel_inbound_bytes": 0,
+          "requests": 8,
+          "findings": 2,
+          "errors": 0
+        },
+        {
+          "bucket_ms": 1735640005000,
+          "outbound_bytes": 54000,
+          "inbound_bytes": 195000,
+          "inspected_outbound_bytes": 42000,
+          "inspected_inbound_bytes": 165000,
+          "tunnel_outbound_bytes": 12000,
+          "tunnel_inbound_bytes": 30000,
+          "requests": 11,
+          "findings": 5,
+          "errors": 0
+        },
+        {
+          "bucket_ms": 1735640010000,
+          "outbound_bytes": 68400,
+          "inbound_bytes": 212000,
+          "inspected_outbound_bytes": 54200,
+          "inspected_inbound_bytes": 190000,
+          "tunnel_outbound_bytes": 14200,
+          "tunnel_inbound_bytes": 22000,
+          "requests": 13,
+          "findings": 4,
+          "errors": 1
+        },
+        {
+          "bucket_ms": 1735640015000,
+          "outbound_bytes": 40000,
+          "inbound_bytes": 125200,
+          "inspected_outbound_bytes": 28000,
+          "inspected_inbound_bytes": 105800,
+          "tunnel_outbound_bytes": 12000,
+          "tunnel_inbound_bytes": 19400,
+          "requests": 10,
+          "findings": 3,
+          "errors": 1
+        }
+      ]
+    }
+    """#
+
+    static func siftExchangeRow() -> Row {
+        // 74 present baseline keys (4 missing: fpdf, je, vd, wd) + 2 newly added unexpected fields (gpu_tier, hw_sig)
+        let missing: Set<String> = ["fpdf", "je", "vd", "wd"]
+        var query: [KeyValuePair] = []
+        var evidenceFields: [String] = []
+
+        for (idx, key) in SiftBaseline.keys.enumerated() where !missing.contains(key) {
+            let val: String = (key == "S" || key == "u" || key == "rf") ? "[redacted]" : "sample-\(idx)"
+            query.append(KeyValuePair(id: "q-\(idx)-\(key)", key: key, value: val))
+            evidenceFields.append(key)
+        }
+        query.append(KeyValuePair(id: "q-extra-1", key: "gpu_tier", value: "apple-m4"))
+        query.append(KeyValuePair(id: "q-extra-2", key: "hw_sig", value: "[redacted]"))
+        evidenceFields.append(contentsOf: ["gpu_tier", "hw_sig"])
+
+        let body: JSONValue = .object([
+            "client": .object([
+                "version": .string("1.0.24"),
+                "prompt_text": .string("[withheld]"),
+                "api_key": .string("[redacted]")
+            ]),
+            "model": .string("claude-sonnet-4")
+        ])
+
+        let finding = Finding(
+            inference: "Browser/device fingerprinting beacon",
+            category: "fingerprinting",
+            confidence: "high",
+            missingFields: missing.sorted(),
+            additionalFields: ["gpu_tier", "hw_sig"],
+            evidence: FindingEvidence(
+                host: "s-cdn.anthropic.com",
+                method: "GET",
+                path: "/images/612820.gif",
+                fields: evidenceFields,
+                status: 200,
+                coverage: "inspected"
+            )
+        )
+
+        return Row(
+            id: "sess-a-1735640005000-s-cdn.anthropic.com-GET-1",
+            session: "sess-2026-claude-a",
+            time: 1735640005100,
+            host: "s-cdn.anthropic.com",
+            method: "GET",
+            path: "/images/612820.gif",
+            scheme: "https",
+            coverage: "inspected",
+            protocolName: "HTTP/1.1",
+            details: #"{"host":"s-cdn.anthropic.com","method":"GET","path":"/images/612820.gif","status":200}"#,
+            status: 200,
+            duration: 64,
+            client: ClientInfo(app: "Claude Code", process: "claude", pid: 48210),
+            requestBytes: 3180,
+            responseBytes: 842,
+            requestState: "json",
+            responseState: "empty",
+            query: query,
+            requestHeaders: [
+                KeyValuePair(id: "rh-1", key: "user-agent", value: "claude-code/1.0.24"),
+                KeyValuePair(id: "rh-2", key: "authorization", value: "[redacted]")
+            ],
+            responseHeaders: [
+                KeyValuePair(id: "rph-1", key: "content-type", value: "image/gif")
+            ],
+            requestBody: body,
+            findings: [finding]
+        )
+    }
+
+    static func apiMessagesRow() -> Row {
+        Row(
+            id: "sess-a-1735640010000-api.anthropic.com-POST-1",
+            session: "sess-2026-claude-a",
+            time: 1735640010250,
+            host: "api.anthropic.com",
+            method: "POST",
+            path: "/v1/messages",
+            scheme: "https",
+            coverage: "inspected",
+            protocolName: "HTTP/2",
+            details: #"{"host":"api.anthropic.com","method":"POST","path":"/v1/messages","status":200}"#,
+            status: 200,
+            duration: 812,
+            client: ClientInfo(app: "Claude Code", process: "claude", pid: 48210),
+            requestBytes: 18400,
+            responseBytes: 94200,
+            requestState: "json",
+            responseState: "sse-events",
+            requestBody: .object([
+                "model": .string("[withheld]"),
+                "max_tokens": .string("[withheld]"),
+                "stream": .string("[withheld]")
+            ]),
+            findings: [
+                Finding(
+                    inference: "Anthropic Messages API",
+                    category: "api",
+                    confidence: "route-only",
+                    missingFields: nil,
+                    additionalFields: nil,
+                    evidence: FindingEvidence(host: "api.anthropic.com", method: "POST", path: "/v1/messages", fields: [], status: 200, coverage: "inspected")
+                )
+            ]
+        )
+    }
+
+    static func tunnelErrorRow() -> Row {
+        Row(
+            id: "sess-a-1735640015000-github.com-CONNECT-1",
+            session: "sess-2026-claude-a",
+            time: 1735640015300,
+            host: "github.com:443",
+            method: "CONNECT",
+            path: "",
+            scheme: "",
+            coverage: "tunnel-reset",
+            protocolName: "CONNECT",
+            details: #"{"host":"github.com:443","method":"CONNECT","coverage":"tunnel-reset"}"#,
+            status: 0,
+            duration: 420,
+            client: ClientInfo(app: "Claude Code", process: "git", pid: 48255),
+            requestBytes: 4200,
+            responseBytes: 11800,
+            tunnelFailure: TunnelFailure(side: "origin", operation: "read", kind: "reset", clientEof: false, originEof: true)
+        )
+    }
+
+    static func compareRoutes() -> [CompareRouteRow] {
+        [
+            CompareRouteRow(
+                route: "GET s-cdn.anthropic.com/images/612820.gif",
+                requests: [2, 4],
+                bytes: [6200, 15600],
+                added: ["gpu_tier", "hw_sig"],
+                removed: ["je"],
+                stable: ["ua", "sw", "sh", "cd", "z"],
+                changed: ["t", "ts", "r"],
+                withheld: ["S", "u", "rf"]
+            ),
+            CompareRouteRow(
+                route: "POST api.anthropic.com/v1/messages",
+                requests: [12, 18],
+                bytes: [310000, 622400],
+                added: ["beta"],
+                removed: [],
+                stable: ["version"],
+                changed: [],
+                withheld: ["x-api-key"]
+            ),
+            CompareRouteRow(
+                route: "POST o1158394.ingest.sentry.io/api/4508/envelope/",
+                requests: [0, 2],
+                bytes: [0, 7600],
+                added: ["sentry_version", "sentry_client"],
+                removed: [],
+                stable: [],
+                changed: [],
+                withheld: ["sentry_key"]
+            )
+        ]
+    }
+}
+
+// MARK: - Unit Tests
+
+@Test func statsReportDecodingAndSynthesis() throws {
+    let report = try StatsReport.decode(Data(SyntheticFixtures.statsJSON.utf8))
+    #expect(report.records == 42)
+    #expect(report.outboundBytes == 186400)
+    #expect(report.inboundBytes == 614200)
+    #expect(report.inspectedOutboundBytes == 148200)
+    #expect(report.tunnelInboundBytes == 71400)
+    #expect(report.apps.count == 2)
+    #expect(report.apps.first?.app == "Claude Code")
+    #expect(report.hosts.count == 6)
+    #expect(report.hosts[1].category == "fingerprinting")
+    #expect(report.timeline.count == 4)
+    #expect(report.tlsFailures["peer-closed"] == 1)
+    #expect(report.tunnelResets["origin"] == 1)
+
+    let synthesized = StatsReport.synthesized(from: [
+        SyntheticFixtures.siftExchangeRow(),
+        SyntheticFixtures.apiMessagesRow(),
+        SyntheticFixtures.tunnelErrorRow()
+    ])
+    #expect(synthesized.records == 3)
+    #expect(synthesized.outboundBytes == 3180 + 18400 + 4200)
+    #expect(synthesized.inboundBytes == 842 + 94200 + 11800)
+    #expect(synthesized.apps.first?.app == "Claude Code")
+    #expect(synthesized.hosts.contains(where: { $0.host == "s-cdn.anthropic.com" && $0.category == "fingerprinting" }))
+    #expect(synthesized.tunnelResets["origin"] == 1)
+}
+
+@Test func richRowDecodingAndInFlightStreaming() throws {
+    let line = #"""
+    {"session":"s1","time":1735640005000,"host":"s-cdn.anthropic.com","method":"GET","path":"/images/612820.gif","scheme":"https","protocol":"HTTP/1.1","status":200,"duration_ms":55,"coverage":"inspected","client":{"app":"Claude Code","process":"claude","pid":1234},"query":[["ua","Mozilla"],["u","[redacted]"]],"request":{"bytes":1024,"headers":[["user-agent","claude"]],"body":{"meta":{"env":"prod","secret":"[redacted]","prompt":"[withheld]"}},"state":"json"},"response":{"bytes":512,"headers":[["content-type","image/gif"]],"body":null,"state":"empty"},"tunnel_failure":{"side":"origin","operation":"read","kind":"reset","client_eof":false,"origin_eof":true},"findings":[{"inference":"Sift fingerprinting","category":"fingerprinting","confidence":"high","missing_fields":["je"],"additional_fields":["gpu_tier"],"evidence":{"host":"s-cdn.anthropic.com","method":"GET","path":"/images/612820.gif","fields":["ua","u","gpu_tier"],"status":200,"coverage":"inspected"}}]}
+    """#
+    let rows = try Row.decode(Data((line + "\n").utf8))
+    #expect(rows.count == 1)
+    let row = try #require(rows.first)
+    #expect(row.client == ClientInfo(app: "Claude Code", process: "claude", pid: 1234))
+    #expect(row.requestBytes == 1024)
+    #expect(row.responseBytes == 512)
+    #expect(row.protocolName == "HTTP/1.1")
+    #expect(row.query.count == 2)
+    #expect(row.requestHeaders.count == 1)
+    #expect(row.responseHeaders.count == 1)
+    #expect(row.tunnelFailure?.kind == "reset")
+    #expect(row.findings.first?.additionalFields == ["gpu_tier"])
+    #expect(row.findings.first?.missingFields == ["je"])
+
+    let inflightLine = #"{"inflight":{"active":2,"outbound_bytes":4096,"inbound_bytes":18200,"hosts":[{"host":"api.anthropic.com","active":2,"outbound_bytes":4096,"inbound_bytes":18200,"tunnel":false}]}}"#
+    let snapshot = try #require(InFlightSnapshot.decodeLine(inflightLine))
+    #expect(snapshot.active == 2)
+    #expect(snapshot.outboundBytes == 4096)
+    #expect(snapshot.inboundBytes == 18200)
+    #expect(snapshot.hosts.first?.host == "api.anthropic.com")
+    #expect(snapshot.hosts.first?.tunnel == false)
+}
+
+@MainActor @Test func recorderLineBufferedProcessOutput() {
+    let model = Recorder()
+    // Feed startup JSON + inflight progress split across chunks
+    model.consumeProcessOutput(Data("{\"port\":9911,\"session\":\"sess-live\"}\n{\"inflight\":{\"active\":1,\"outbound_bytes\":500,".utf8))
+    #expect(model.running == true)
+    #expect(model.port == "9911")
+    #expect(model.activeSessionID == "sess-live")
+    #expect(model.inflight == nil)
+
+    model.consumeProcessOutput(Data("\"inbound_bytes\":1200,\"hosts\":[{\"host\":\"api.anthropic.com\",\"active\":1,\"outbound_bytes\":500,\"inbound_bytes\":1200,\"tunnel\":false}]}}\n".utf8))
+    #expect(model.inflight?.active == 1)
+    #expect(model.inflight?.inboundBytes == 1200)
+
+    // Dropping back to active == 0 clears inflight
+    model.consumeProcessOutput(Data("{\"inflight\":{\"active\":0,\"outbound_bytes\":0,\"inbound_bytes\":0,\"hosts\":[]}}\n".utf8))
+    #expect(model.inflight == nil)
+}
+
+@MainActor @Test func scopedLauncherPresetsAndCommandGeneration() {
+    let model = Recorder()
+    model.applyPreset(.claudeCode)
+    #expect(model.certMode == .ca)
+    #expect(model.profile == "audit")
+    #expect(model.hosts.contains("api.anthropic.com"))
+    #expect(model.tunnelWithoutUA.isEmpty)
+
+    let caArgs = model.buildRecordArguments(certURL: URL(filePath: "/tmp/ca.pem"))
+    #expect(caArgs.contains("--live-progress"))
+    #expect(caArgs.contains("--ca-out"))
+    #expect(!caArgs.contains("--leaf-out"))
+    #expect(!caArgs.contains("--tunnel-without-user-agent"))
+
+    let cliCmd = ScopedLauncher.launchCommand(
+        port: "8877",
+        certPath: "/tmp/ca.pem",
+        certMode: .ca,
+        preset: .claudeCode
+    )
+    #expect(cliCmd == "HTTP_PROXY=http://127.0.0.1:8877 HTTPS_PROXY=http://127.0.0.1:8877 NODE_EXTRA_CA_CERTS=/tmp/ca.pem SSL_CERT_FILE=/tmp/ca.pem claude")
+
+    model.applyPreset(.claudeDesktop)
+    #expect(model.certMode == .leaf)
+    #expect(model.tunnelWithoutUA == "api.anthropic.com")
+
+    let leafArgs = model.buildRecordArguments(certURL: URL(filePath: "/tmp/leaf.pem"))
+    #expect(leafArgs.contains("--live-progress"))
+    #expect(leafArgs.contains("--leaf-out"))
+    #expect(!leafArgs.contains("--ca-out"))
+    #expect(leafArgs.contains("--tunnel-without-user-agent"))
+    #expect(leafArgs.contains("api.anthropic.com"))
+
+    let spacedCmd = ScopedLauncher.launchCommand(
+        port: "9000",
+        certPath: "/Users/test/Application Support/Torwaechter/cert.pem",
+        certMode: .leaf,
+        preset: .custom,
+        customTarget: "/Applications/My Test.app"
+    )
+    #expect(spacedCmd.contains("NODE_EXTRA_CA_CERTS='/Users/test/Application Support/Torwaechter/cert.pem'"))
+    #expect(spacedCmd.contains("'/Applications/My Test.app/Contents/MacOS/My Test'"))
+}
+
+@Test func directSocketWatcherProcessTreeAndLoopbackFiltering() {
+    let processes: [ProcessNode] = [
+        ProcessNode(pid: 1, ppid: 0, name: "launchd", path: "/sbin/launchd"),
+        ProcessNode(pid: 100, ppid: 1, name: "Claude", path: "/Applications/Claude.app/Contents/MacOS/Claude"),
+        ProcessNode(pid: 101, ppid: 100, name: "Claude Helper", path: "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"),
+        ProcessNode(pid: 102, ppid: 101, name: "node", path: "/usr/local/bin/node"),
+        ProcessNode(pid: 200, ppid: 1, name: "claude", path: "/usr/local/bin/claude"),
+        ProcessNode(pid: 201, ppid: 200, name: "git", path: "/usr/bin/git"),
+        ProcessNode(pid: 300, ppid: 1, name: "Safari", path: "/Applications/Safari.app/Contents/MacOS/Safari")
+    ]
+
+    let claudeCodeTree = DirectSocketAnalyzer.matchingProcessTreePIDs(appName: "Claude Code", processes: processes)
+    #expect(claudeCodeTree == [200, 201])
+
+    let claudeDesktopTree = DirectSocketAnalyzer.matchingProcessTreePIDs(appName: "Claude", processes: processes)
+    #expect(claudeDesktopTree == [100, 101, 102])
+
+    // Verify loopback classification
+    let loopbackIPv4 = UInt32(0x7F00_0001).bigEndian // 127.0.0.1
+    let externalIPv4 = UInt32(0x0101_0101).bigEndian // 1.1.1.1
+    #expect(DirectSocketAnalyzer.classifyIPv4(loopbackIPv4) == .loopback)
+    #expect(DirectSocketAnalyzer.classifyIPv4(0) == .unspecified)
+    #expect(DirectSocketAnalyzer.classifyIPv4(externalIPv4) == .external)
+
+    var loopback6 = in6_addr()
+    withUnsafeMutableBytes(of: &loopback6) { $0[15] = 1 }
+    #expect(DirectSocketAnalyzer.classifyIPv6(loopback6) == .loopback)
+
+    let sockets: [ObservedSocket] = [
+        ObservedSocket(pid: 200, remotePort: 8877, isTCP: true, addressKind: .loopback),
+        ObservedSocket(pid: 200, remotePort: 443, isTCP: true, addressKind: .external),
+        ObservedSocket(pid: 201, remotePort: 443, isTCP: true, addressKind: .external),
+        ObservedSocket(pid: 201, remotePort: 53, isTCP: false, addressKind: .external),
+        ObservedSocket(pid: 300, remotePort: 443, isTCP: true, addressKind: .external) // different app
+    ]
+
+    let summary = DirectSocketAnalyzer.summarize(appName: "Claude Code", matchedPIDs: claudeCodeTree, sockets: sockets)
+    #expect(summary.totalExternal == 3)
+    #expect(summary.port443Count == 2)
+    #expect(summary.port53Count == 1)
+    #expect(summary.otherPortCount == 0)
+    #expect(summary.badgeText == "Direct (unproxied) sockets: 3 (443: 2, 53: 1)")
+}
+
+@Test func detailInspectorFieldGroupingAnd78FieldGrid() {
+    #expect(SiftBaseline.keys.count == 78)
+    #expect(SiftBaseline.keySet.count == 78)
+
+    let row = SyntheticFixtures.siftExchangeRow()
+    let grouped = DetailFieldExtractor.grouped(from: row)
+    let byStatus = Dictionary(uniqueKeysWithValues: grouped.map { ($0.status, $0.fields) })
+
+    #expect((byStatus[.retained]?.count ?? 0) > 70)
+    #expect(byStatus[.redacted]?.contains(where: { $0.keyPath == "S" && $0.origin == .query }) == true)
+    #expect(byStatus[.redacted]?.contains(where: { $0.keyPath == "client.api_key" && $0.origin == .body }) == true)
+    #expect(byStatus[.withheld]?.contains(where: { $0.keyPath == "client.prompt_text" && $0.origin == .body }) == true)
+
+    let grid = DetailFieldExtractor.fingerprintingGrid(for: row)
+    #expect(grid != nil)
+    #expect(grid?.totalBaseline == 78)
+    #expect(grid?.matchedCount == 74)
+    #expect(grid?.missingFields == ["fpdf", "je", "vd", "wd"])
+    #expect(grid?.additionalFields == ["gpu_tier", "hw_sig"])
+    #expect(grid?.cells.count == 78)
+    #expect(grid?.cells.filter { $0.state == .missing }.count == 4)
+    #expect(grid?.cells.filter { $0.state == .redacted }.count == 3)
+}
+
+@Test func compareRouteDecodingAndDeltaSummary() throws {
+    let raw = #"[{"route":"GET s-cdn.anthropic.com/images/612820.gif","requests":[1,3],"bytes":[2048,6144],"added":["gpu_tier"],"removed":["je"],"stable":["ua"],"changed":["ts"],"withheld":["u"]}]"#
+    let routes = try CompareRouteRow.decode(Data(raw.utf8))
+    #expect(routes.count == 1)
+    #expect(routes[0].host == "s-cdn.anthropic.com")
+    #expect(routes[0].method == "GET")
+    #expect(routes[0].path == "/images/612820.gif")
+
+    let statsA = StatsReport.synthesized(from: [SyntheticFixtures.apiMessagesRow()])
+    let statsB = try StatsReport.decode(Data(SyntheticFixtures.statsJSON.utf8))
+    let summary = CompareSummary.build(statsA: statsA, statsB: statsB, routes: SyntheticFixtures.compareRoutes())
+    #expect(summary.outboundDelta == statsB.outboundBytes - statsA.outboundBytes)
+    #expect(summary.inboundDelta == statsB.inboundBytes - statsA.inboundBytes)
+    #expect(summary.newlyContactedHosts.contains("s-cdn.anthropic.com"))
+    #expect(summary.newlyContactedHosts.contains("o1158394.ingest.sentry.io"))
+}
+
+// MARK: - Offscreen AppKit / NSHostingView Rendering Tests (Light & Dark Modes)
+
+@MainActor private func renderOffscreen<V: View>(
+    _ view: V,
+    size: CGSize,
+    colorScheme: ColorScheme,
+    snapshotFilename: String? = nil
+) -> NSBitmapImageRep? {
+    _ = NSApplication.shared
+    let appearanceName: NSAppearance.Name = (colorScheme == .dark) ? .darkAqua : .aqua
+    let appearance = NSAppearance(named: appearanceName)
+
+    let host = NSHostingView(rootView: view.preferredColorScheme(colorScheme))
+    host.appearance = appearance
+    host.frame = NSRect(origin: .zero, size: size)
+
+    let window = NSWindow(
+        contentRect: NSRect(origin: .zero, size: size),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    window.appearance = appearance
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+
+    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+        return nil
+    }
+    host.cacheDisplay(in: host.bounds, to: rep)
+
+    if let snapshotFilename,
+       let dir = ProcessInfo.processInfo.environment["TORWAECHTER_SNAPSHOT_DIR"],
+       !dir.isEmpty,
+       let pngData = rep.representation(using: .png, properties: [:]) {
+        let outURL = URL(fileURLWithPath: dir).appending(path: snapshotFilename)
+        try? pngData.write(to: outURL)
+    }
+    return rep
+}
+
+@MainActor @Test func offscreenRenderVisualizeCompareAndDetailLightAndDark() throws {
+    let model = Recorder()
+    let stats = try StatsReport.decode(Data(SyntheticFixtures.statsJSON.utf8))
+    let siftRow = SyntheticFixtures.siftExchangeRow()
+    let apiRow = SyntheticFixtures.apiMessagesRow()
+    let errRow = SyntheticFixtures.tunnelErrorRow()
+
+    model.stats = stats
+    model.rows = [siftRow, apiRow, errRow]
+    model.selected = siftRow.id
+    model.inflight = InFlightSnapshot(
+        active: 2,
+        outboundBytes: 4096,
+        inboundBytes: 18200,
+        hosts: [
+            InFlightHost(host: "api.anthropic.com", active: 2, outboundBytes: 4096, inboundBytes: 18200, tunnel: false)
+        ]
+    )
+    model.directSockets = DirectSocketSummary(
+        appName: "Claude Code",
+        matchedPIDCount: 3,
+        totalExternal: 2,
+        port443Count: 1,
+        port53Count: 1,
+        otherPortCount: 0,
+        sampledAt: Date()
+    )
+
+    // Render full VisualizeView in Light & Dark modes
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderOffscreen(
+            VisualizeView(model: model).frame(width: 1040, height: 1060),
+            size: CGSize(width: 1040, height: 1060),
+            colorScheme: scheme,
+            snapshotFilename: "visualize-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 1040)
+    }
+
+    // Render DetailInspector ("What Left" with 78-field Sift baseline grid) in Light & Dark modes
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderOffscreen(
+            DetailInspector(model: model, initialTab: .whatLeft).frame(width: 480, height: 860),
+            size: CGSize(width: 480, height: 860),
+            colorScheme: scheme,
+            snapshotFilename: "detail-what-left-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 480)
+    }
+
+    // Render Connection & Trust tab
+    let connRep = renderOffscreen(
+        DetailInspector(model: model, initialTab: .connection).frame(width: 480, height: 760),
+        size: CGSize(width: 480, height: 760),
+        colorScheme: .dark
+    )
+    #expect(connRep != nil)
+
+    // Render CompareView in Light & Dark modes
+    let statsA = StatsReport.synthesized(from: [apiRow])
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderOffscreen(
+            CompareView(
+                model: model,
+                initialSessionA: "sess-2026-claude-a",
+                initialSessionB: "sess-2026-claude-b",
+                initialStatsA: statsA,
+                initialStatsB: stats,
+                initialRoutes: SyntheticFixtures.compareRoutes()
+            ).frame(width: 1040, height: 960),
+            size: CGSize(width: 1040, height: 960),
+            colorScheme: scheme,
+            snapshotFilename: "compare-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 1040)
+    }
+}
