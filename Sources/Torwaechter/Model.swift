@@ -964,7 +964,7 @@ enum CertMode: String, CaseIterable, Sendable, Identifiable {
         case .ca:
             "Exports an ephemeral session CA PEM for NODE_EXTRA_CA_CERTS / SSL_CERT_FILE (best for Node/CLI tools like Claude Code)."
         case .leaf:
-            "Exports a self-signed non-CA leaf server cert for direct trust (best for Electron/Chromium apps like Claude Desktop)."
+            "Exports a self-signed non-CA leaf server cert for direct trust (best for Electron/Chromium apps like Claude for Mac)."
         }
     }
 }
@@ -1090,7 +1090,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
     @Published var port = "8877"
     @Published var certMode: CertMode = .ca
     @Published var tunnelWithoutUA = ""
-    @Published var selectedPreset: LaunchPresetKind = .claudeCode
+    @Published var selectedPreset: LaunchPresetKind = .claudeDesktop
     @Published var customTargetPath = ""
     @Published var selected: String?
     @Published var session: String?

@@ -14,16 +14,16 @@ struct LaunchPresetDefaults: Sendable, Equatable {
 }
 
 enum LaunchPresetKind: String, CaseIterable, Sendable, Identifiable {
-    case claudeCode
     case claudeDesktop
+    case claudeCode
     case custom
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .claudeDesktop: "Claude for Mac"
         case .claudeCode: "Claude Code (CLI)"
-        case .claudeDesktop: "Claude Desktop"
         case .custom: "Custom / Pick App…"
         }
     }
@@ -236,7 +236,7 @@ struct RecordSetupSheet: View {
                     }
 
                 if model.selectedPreset == .claudeDesktop {
-                    Label("Uses --leaf-out and --tunnel-without-user-agent api.anthropic.com. Launch only a separate test instance; never disturbs a running Claude Desktop.", systemImage: "info.circle")
+                    Label("Uses --leaf-out and --tunnel-without-user-agent api.anthropic.com. Launch only a separate test instance; never disturbs a running Claude for Mac.", systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

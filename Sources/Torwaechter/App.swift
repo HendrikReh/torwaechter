@@ -312,7 +312,7 @@ struct Dashboard: View {
 
     private func openRecordSetup() {
         if model.appLabel.isEmpty && model.hosts.isEmpty {
-            model.applyPreset(.claudeCode)
+            model.applyPreset(.claudeDesktop)
         } else {
             model.loadProfile(for: model.appLabel)
         }

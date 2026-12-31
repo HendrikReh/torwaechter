@@ -122,7 +122,7 @@ struct VisualizeView: View {
             ContentUnavailableView {
                 Label("No recorded traffic yet", systemImage: "chart.bar.xaxis")
             } description: {
-                Text("Start a scoped recording session for Claude Code, Claude Desktop, or a custom app to visualize outgoing vs incoming data.")
+                Text("Start a scoped recording session for Claude for Mac, Claude Code, or a custom app to visualize outgoing vs incoming data.")
             } actions: {
                 if let onStartRecording {
                     Button("Record Local Session…", action: onStartRecording)
