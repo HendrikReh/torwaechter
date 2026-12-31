@@ -469,6 +469,14 @@ enum SyntheticFixtures {
     #expect(model.certMode == .leaf)
     #expect(model.tunnelWithoutUA == "api.anthropic.com")
 
+    let desktopCmd = ScopedLauncher.launchCommand(
+        port: "8877",
+        certPath: "/tmp/leaf.pem",
+        certMode: .leaf,
+        preset: .claudeDesktop
+    )
+    #expect(desktopCmd.contains("/Applications/Claude.app/Contents/MacOS/Claude --proxy-server=http://127.0.0.1:8877"))
+
     let leafArgs = model.buildRecordArguments(certURL: URL(filePath: "/tmp/leaf.pem"))
     #expect(leafArgs.contains("--live-progress"))
     #expect(leafArgs.contains("--leaf-out"))

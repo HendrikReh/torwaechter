@@ -1104,6 +1104,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
     private var lastQueryKey: String?
     private var lastWrite: Date?
     private var stdoutBuffer = ""
+    private var openTerminalOnStart = false
     private var statsAvailable = true
     private var socketWatchTask: Task<Void, Never>?
 
@@ -1204,8 +1205,9 @@ enum AppearanceMode: String, CaseIterable, Sendable {
         return args
     }
 
-    func start() {
+    func start(openTerminalOnReady: Bool = false) {
         guard child == nil else { return }
+        openTerminalOnStart = openTerminalOnReady
         do {
             try FileManager.default.createDirectory(
                 at: Engine.directory,
@@ -1250,6 +1252,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
                     self?.clearPublicRoot()
                     self?.child = nil
                     self?.running = false
+                    self?.openTerminalOnStart = false
                     self?.inflight = nil
                     self?.message = process.terminationStatus == 0 ? "Stopped" : "Recording failed"
                     await self?.reload(force: true)
@@ -1299,12 +1302,18 @@ enum AppearanceMode: String, CaseIterable, Sendable {
             return
         }
         if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
+            if let sid = obj["session"] as? String {
+                activeSessionID = sid
+            }
             if let boundPort = obj["port"] as? Int {
                 port = String(boundPort)
                 running = true
-            }
-            if let sid = obj["session"] as? String {
-                activeSessionID = sid
+                if openTerminalOnStart {
+                    openTerminalOnStart = false
+                    if let err = ScopedLauncher.openScopedTerminal(command: scopedLaunchCommand) {
+                        error = err
+                    }
+                }
             }
             return
         }

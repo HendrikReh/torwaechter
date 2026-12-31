@@ -129,7 +129,7 @@ enum ScopedLauncher {
         case .claudeCode:
             target = "claude"
         case .claudeDesktop:
-            target = shellQuote(LaunchPresetKind.claudeDesktop.defaults.defaultCommand)
+            target = "\(shellQuote(LaunchPresetKind.claudeDesktop.defaults.defaultCommand)) --proxy-server=\(proxyURL)"
         case .custom:
             let resolved = resolvedExecutablePath(for: customTarget)
             target = resolved.isEmpty ? "<your-cli-or-app-binary>" : shellQuote(resolved)
@@ -292,13 +292,11 @@ struct RecordSetupSheet: View {
                             ScopedLauncher.copyToPasteboard(previewCommand)
                             copied = true
                         }
-                        Button("Open Scoped Terminal", systemImage: "terminal") {
-                            terminalError = ScopedLauncher.openScopedTerminal(command: previewCommand)
+                        if model.selectedPreset == .claudeDesktop {
+                            Text("Includes --proxy-server for Chromium")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        .disabled(model.rootURL == nil && !model.hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .help(model.rootURL == nil && !model.hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                              ? "Start recording first to generate the ephemeral session certificate path."
-                              : "Opens Terminal.app with the scoped command.")
                     }
                     if let terminalError {
                         Text(terminalError).font(.caption).foregroundStyle(.red)
@@ -317,6 +315,10 @@ struct RecordSetupSheet: View {
                 Spacer()
                 Button("Cancel") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
+                Button("Start & Open Terminal", systemImage: "terminal") {
+                    isPresented = false
+                    model.start(openTerminalOnReady: true)
+                }
                 Button("Start Recording") {
                     isPresented = false
                     model.start()
