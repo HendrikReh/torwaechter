@@ -39,6 +39,8 @@ pub struct Exchange {
     pub coverage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_failure: Option<crate::tls::Failure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_progress: Option<crate::tls::Progress>,
     pub duration_ms: u64,
     pub request: Side,
     pub response: Side,

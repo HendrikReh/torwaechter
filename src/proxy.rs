@@ -43,6 +43,7 @@ struct Proxy {
     session: String,
     policy: Arc<Policy>,
     targets: Vec<String>,
+    tunnel_without_user_agent: Vec<String>,
     schema: Option<prost_reflect::DescriptorPool>,
     tls: Option<TlsAcceptor>,
     tx: SyncSender<Exchange>,
@@ -360,10 +361,18 @@ impl Proxy {
             return Ok(reply(400));
         }
         let p = self.pending(&req, a.to_string());
-        let inspect = self
-            .targets
-            .iter()
-            .any(|h| h.eq_ignore_ascii_case(a.host()));
+        // This is an opt-in routing hint, never a client identity check. Decide
+        // before responding to CONNECT so the original TLS stream stays intact.
+        let tunnel = !req.headers().contains_key(hyper::header::USER_AGENT)
+            && self
+                .tunnel_without_user_agent
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(a.host()));
+        let inspect = !tunnel
+            && self
+                .targets
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(a.host()));
         let mut upstream = None;
         if !inspect {
             let Ok(Ok(stream)) =
@@ -391,16 +400,26 @@ impl Proxy {
                 return;
             }
             let Some(tls) = self.tls.clone() else { return };
-            let handshake = timeout(Duration::from_secs(15), tls.accept(io))
-                .await
-                .map_err(|_| tls::Failure::Timeout)
-                .and_then(|r| r.map_err(|e| tls::Failure::from_io(&e)));
-            let stream = match handshake {
-                Ok(stream) => stream,
-                Err(reason) => {
+            let handshake = tls.accept(tls::ObservedIo::new(io)).into_fallible();
+            let stream = match timeout(Duration::from_secs(15), handshake).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err((err, io))) => {
+                    let mut row = p.row.lock().unwrap();
+                    let reason = tls::Failure::from_io(&err);
+                    row.tls_progress = Some(io.progress);
+                    if reason == tls::Failure::PeerClosed && io.progress == tls::Progress::BeforeTls
+                    {
+                        row.coverage = "connect-closed-before-tls".into();
+                    } else {
+                        row.coverage = "tls-handshake-failed".into();
+                        row.tls_failure = Some(reason);
+                    }
+                    return;
+                }
+                Err(_) => {
                     let mut row = p.row.lock().unwrap();
                     row.coverage = "tls-handshake-failed".into();
-                    row.tls_failure = Some(reason);
+                    row.tls_failure = Some(tls::Failure::Timeout);
                     return;
                 }
             };
@@ -445,6 +464,13 @@ fn connector(root: Option<std::path::PathBuf>) -> Result<HttpsConnector<HttpConn
 }
 
 pub fn run(mut db: Store, cfg: Record) -> Result<()> {
+    ensure!(
+        cfg.tunnel_without_user_agent.iter().all(|host| cfg
+            .inspect
+            .iter()
+            .any(|target| target.eq_ignore_ascii_case(host))),
+        "--tunnel-without-user-agent requires a corresponding --inspect target"
+    );
     let export = cfg
         .ca_out
         .as_deref()
@@ -507,6 +533,7 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
             session: session.clone(),
             policy: Arc::new(cfg.policy),
             targets: cfg.inspect,
+            tunnel_without_user_agent: cfg.tunnel_without_user_agent,
             tls,
             tx,
             loss: loss.clone(),

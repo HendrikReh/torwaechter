@@ -1,4 +1,8 @@
-use crate::{policy::Exchange, store::Store};
+use crate::{
+    policy::Exchange,
+    store::Store,
+    tls::{Failure, Progress},
+};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -75,9 +79,15 @@ pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result
     let mut findings_list = vec![];
     let mut matches = 0u64;
     let mut tls_failures = BTreeMap::new();
+    let mut peer_closures = BTreeMap::new();
     let mut records = 0u64;
     db.visit(session, u32::MAX, |r| {
         records += 1;
+        if r.coverage == "connect-closed-before-tls" || r.tls_failure == Some(Failure::PeerClosed) {
+            *peer_closures
+                .entry(r.tls_progress.unwrap_or(Progress::Unknown))
+                .or_insert(0_u64) += 1;
+        }
         if let Some(reason) = r.tls_failure {
             *tls_failures.entry(reason).or_insert(0_u64) += 1;
         }
@@ -96,7 +106,7 @@ pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result
         Ok(())
     })?;
     Ok(
-        json!({"records":records,"coverage":counts,"tls_failures":tls_failures,"matches":matches,"findings":findings_list,
+        json!({"records":records,"coverage":counts,"tls_failures":tls_failures,"peer_closures":peer_closures,"matches":matches,"findings":findings_list,
         "omitted":matches.saturating_sub(1000),"scope":"Recorded exchanges only. Route matches do not establish ownership, purpose or complete application coverage."}),
     )
 }
@@ -105,6 +115,26 @@ pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result
 mod tests {
     use super::*;
     use crate::policy::{Policy, Profile};
+    #[test]
+    fn legacy_peer_closure_has_unknown_progress() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::keyed(&dir.path().join("legacy.db"), "synthetic passphrase", true)?;
+        let legacy = Exchange {
+            method: "CONNECT".into(),
+            host: "example.test:443".into(),
+            session: "legacy".into(),
+            coverage: "tls-handshake-failed".into(),
+            tls_failure: Some(Failure::PeerClosed),
+            ..Default::default()
+        };
+        assert!(serde_json::to_value(&legacy)?.get("tls_progress").is_none());
+        db.add(&legacy)?;
+        let result = report(&db, Some("legacy"), None)?;
+        assert_eq!(result["peer_closures"], json!({"unknown":1}));
+        assert_eq!(result["tls_failures"], json!({"peer-closed":1}));
+        Ok(())
+    }
+
     #[test]
     fn published_shape() {
         let keys = KEYS.split_whitespace().collect::<BTreeSet<_>>();

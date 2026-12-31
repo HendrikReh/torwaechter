@@ -68,6 +68,9 @@ pub struct Record {
     /// Exact hostnames to inspect with explicit client trust. Other HTTPS is tunneled.
     #[arg(long, value_delimiter = ',')]
     inspect: Vec<String>,
+    /// For these inspection targets, tunnel CONNECT requests that omit User-Agent.
+    #[arg(long, value_delimiter = ',')]
+    tunnel_without_user_agent: Vec<String>,
     /// New file for this session's public root. Never installed by Torwaechter.
     #[arg(long)]
     ca_out: Option<PathBuf>,

@@ -3,8 +3,15 @@ use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
 };
-use std::{io::Write, path::Path, sync::Arc};
+use std::{
+    io::{self, Write},
+    path::Path,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
 use time::{Duration, OffsetDateTime};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_rustls::{
     TlsAcceptor,
     rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
@@ -52,6 +59,73 @@ impl Failure {
                 _ => Self::Transport,
             },
         }
+    }
+}
+
+/// Direction of the data exchanged before a client handshake failed. This
+/// measures transport progress only, without parsing or keeping packet data.
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Progress {
+    BeforeTls,
+    ClientData,
+    ServerData,
+    ClientReply,
+    Unknown,
+}
+
+pub struct ObservedIo<T> {
+    inner: T,
+    pub progress: Progress,
+}
+
+impl<T> ObservedIo<T> {
+    pub fn new(inner: T) -> Self {
+        Self {
+            inner,
+            progress: Progress::BeforeTls,
+        }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for ObservedIo<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let start = buf.filled().len();
+        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if buf.filled().len() > start {
+            self.progress = match self.progress {
+                Progress::BeforeTls => Progress::ClientData,
+                Progress::ServerData => Progress::ClientReply,
+                phase => phase,
+            };
+        }
+        result
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for ObservedIo<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if self.progress == Progress::ClientData && matches!(result, Poll::Ready(Ok(n)) if n>0) {
+            self.progress = Progress::ServerData;
+        }
+        result
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 

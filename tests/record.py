@@ -150,6 +150,85 @@ class Record(unittest.TestCase):
                 self.assertFalse(root.exists())
                 self.assertFalse(fresh.exists())
 
+    def test_peer_close_progress(self):
+        import socket
+        import time
+        origin=self.local_tls()
+        leaf=self.dir/'server.pem'
+        p=self.start('--inspect','127.0.0.1','--leaf-out',str(leaf),
+                     '--upstream-ca',str(origin))
+        addr=f'127.0.0.1:{self.port}'
+        def tunnel():
+            sock=socket.create_connection(('127.0.0.1',self.proxy),timeout=6)
+            sock.sendall(f'CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n'.encode())
+            reply=b''
+            while b'\r\n\r\n' not in reply:
+                packet=sock.recv(1024)
+                self.assertTrue(packet)
+                reply+=packet
+            self.assertIn(b' 200 ',reply)
+            return sock
+        # A client can discard a speculative CONNECT without starting TLS.
+        for _ in range(3):
+            with tunnel():
+                pass
+        context=ssl.create_default_context(cafile=str(leaf))
+        outgoing=ssl.MemoryBIO()
+        client=context.wrap_bio(ssl.MemoryBIO(),outgoing,server_hostname='127.0.0.1')
+        with self.assertRaises(ssl.SSLWantReadError):
+            client.do_handshake()
+        hello=outgoing.read()
+        with tunnel() as sock:
+            sock.sendall(hello[:3])
+        with tunnel() as sock:
+            sock.sendall(hello)
+            self.assertTrue(sock.recv(4096))
+        self.assertEqual(self.https(leaf),(200,b'/beacon?a=first'))
+        time.sleep(0.1)
+        rows=self.read(p)
+        connects=[r for r in rows if r['method']=='CONNECT']
+        self.assertEqual(len(connects),6)
+        closed=[r for r in connects if r['coverage']=='connect-closed-before-tls']
+        self.assertEqual(len(closed),3)
+        self.assertTrue(all('tls_failure' not in r for r in closed))
+        failed=[r for r in connects if r['coverage']=='tls-handshake-failed']
+        self.assertEqual(len(failed),2)
+        self.assertEqual({r['tls_progress'] for r in failed},{'client-data','server-data'})
+        report=json.loads(subprocess.check_output(self.cli+['audit'],env=self.env))
+        self.assertEqual(report['tls_failures'],{'peer-closed':2})
+        self.assertEqual(report['peer_closures'],{'before-tls':3,'client-data':1,'server-data':1})
+        self.assertEqual(report['coverage']['tls-established'],1)
+
+    def test_selective_tunnel(self):
+        origin=self.local_tls()
+        leaf=self.dir/'server.pem'
+        p=self.start('--inspect','127.0.0.1','--leaf-out',str(leaf),
+                     '--upstream-ca',str(origin),'--tunnel-without-user-agent','127.0.0.1')
+        # The direct connection trusts only the origin. The inspected one
+        # trusts only the session leaf. Both use the same host and port.
+        self.assertEqual(self.https(origin),(200,b'/beacon?a=first'))
+        c=http.client.HTTPSConnection('127.0.0.1',self.proxy,context=ssl.create_default_context(cafile=str(leaf)),timeout=6)
+        c.set_tunnel('127.0.0.1',self.port,headers={'User-Agent':'secret_marker'})
+        c.request('GET','/inspected')
+        response=c.getresponse()
+        self.assertEqual((response.status,response.read()),(200,b'/inspected'))
+        c.close()
+        rows=self.read(p)
+        self.assertNotIn('beacon',str(rows))
+        self.assertNotIn('secret_marker',str(rows))
+        self.assertEqual(sorted(r['coverage'] for r in rows),['inspected','tls-established','tunnel'])
+        tunnel=next(r for r in rows if r['coverage']=='tunnel')
+        self.assertGreater(tunnel['request']['bytes'],0)
+        self.assertGreater(tunnel['response']['bytes'],0)
+
+    def test_tunnel_rule_requires_inspection_target(self):
+        leaf=self.dir/'server.pem'
+        attempt=subprocess.run(self.cli+['record','--port','0','--inspect','127.0.0.1','--leaf-out',str(leaf),
+                                         '--tunnel-without-user-agent','other.test'],
+                               env=self.env,capture_output=True,timeout=8)
+        self.assertNotEqual(attempt.returncode,0)
+        self.assertFalse(leaf.exists())
+
     def test_trust(self):
         origin=self.local_tls()
         ca=self.dir/'session.pem'

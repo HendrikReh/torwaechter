@@ -28,6 +28,20 @@ target/debug/torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 
 The first command of a recording session prints its port and session ID as JSON. List output contains sensitive local data. Do not publish it directly. Filters accept method, host, path, coverage, protocol, session and text with ==, !=, contains and endswith. Numeric fields include duration (milliseconds or s), response.status, request.size and response.size (bytes, KB or MB).
 
+### Mixed TLS clients
+
+When several clients use one host and only some accept inspection, the CLI can leave connections end-to-end encrypted if the outer CONNECT request omits the User-Agent header.
+
+```sh
+target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile custom \
+  --inspect api.example.test --leaf-out session.pem \
+  --tunnel-without-user-agent api.example.test
+```
+
+This optional rule applies only to exact names also listed in `--inspect`. The proxy checks header presence before answering CONNECT and never needs the header value for routing. Header presence can vary between versions, and any client can supply the header. Use it only as a routing hint. A tunnel lets the client validate the origin directly. Its byte counts cannot confirm HTTP status, message delivery or content. Stopping the recorder while a tunnel is open can leave an `interrupted` record without final byte counts.
+
+The audit's `peer_closures` table counts all observed peer closures by the last data direction. `before-tls` means the tunnel closed before the proxy received any TLS bytes. These records have coverage `connect-closed-before-tls`. Closures after client bytes (`client-data`), server bytes (`server-data`) or subsequent client bytes (`client-reply`) remain in `tls_failures` as well. Avoid summing the two tables. A legacy peer closure with no progress data counts as `unknown`. No handshake bytes or error messages are saved for this diagnostic.
+
 ## Privacy and coverage
 
 * Metadata omits paths, headers, parameters and content. Audit keeps ordered query fields, masks known secrets and records JSON shape. Developer retains sanitized structured JSON and forms. Custom keeps values selected by `--include field1,field2`. `--redact name` adds exclusions. Secret exclusions win.
