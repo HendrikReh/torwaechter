@@ -1,0 +1,789 @@
+import AppKit
+import SwiftUI
+
+// MARK: - 78-Field Sift Baseline & Field Extraction
+
+enum SiftBaseline {
+    static let keys: [String] = [
+        "S", "ab", "bk", "bn", "cd", "ce", "cf", "cs", "d", "db",
+        "fa", "fad", "fc", "fcd", "fce", "fcg", "fdm", "ffc", "fhc", "fhdr",
+        "fin", "fl", "fls", "fm", "fmf", "fp", "fpdf", "fph", "frm", "fsh",
+        "fss", "fsw", "ft", "fte", "ftp", "fts", "fvch", "fvf", "h", "hc",
+        "in", "inc", "je", "l", "ls", "mh", "nm", "np", "npe", "oh",
+        "ol", "ow", "p", "pf", "pfe", "ph", "pr", "ps", "r", "rf",
+        "sh", "sri", "ss", "sw", "t", "tb", "tl", "to", "tp", "tr",
+        "ts", "u", "ua", "uu", "v", "vd", "wd", "z"
+    ]
+
+    static let keySet: Set<String> = Set(keys)
+}
+
+enum FieldCaptureStatus: String, Sendable, CaseIterable, Identifiable {
+    case retained = "Retained"
+    case redacted = "Redacted credential"
+    case withheld = "Withheld by profile"
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .retained: .green
+        case .redacted: .purple
+        case .withheld: .secondary
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .retained: "checkmark.circle.fill"
+        case .redacted: "lock.shield.fill"
+        case .withheld: "eye.slash.fill"
+        }
+    }
+}
+
+enum FieldOrigin: String, Sendable {
+    case query = "Query"
+    case body = "Body"
+}
+
+struct ExtractedField: Identifiable, Sendable, Equatable, Hashable {
+    let id: String
+    let keyPath: String
+    let value: String
+    let status: FieldCaptureStatus
+    let origin: FieldOrigin
+}
+
+enum BaselineCellState: Sendable, Equatable {
+    case retained
+    case redacted
+    case missing
+}
+
+struct BaselineGridItem: Identifiable, Sendable, Equatable {
+    let key: String
+    let state: BaselineCellState
+    let value: String?
+
+    var id: String { key }
+}
+
+struct FingerprintingGridSummary: Sendable, Equatable {
+    let inference: String
+    let matchedCount: Int
+    let totalBaseline: Int
+    let missingFields: [String]
+    let additionalFields: [String]
+    let cells: [BaselineGridItem]
+}
+
+enum DetailFieldExtractor {
+    static func classify(value: String) -> FieldCaptureStatus {
+        if value == "[redacted]" { return .redacted }
+        if value == "[withheld]" { return .withheld }
+        return .retained
+    }
+
+    static func extract(from row: Row) -> [ExtractedField] {
+        var result: [ExtractedField] = []
+        for (idx, pair) in row.query.enumerated() {
+            result.append(ExtractedField(
+                id: "q-\(idx)-\(pair.key)",
+                keyPath: pair.key,
+                value: pair.value,
+                status: classify(value: pair.value),
+                origin: .query
+            ))
+        }
+        if let body = row.requestBody {
+            for (idx, flat) in body.flattened().enumerated() {
+                result.append(ExtractedField(
+                    id: "b-\(idx)-\(flat.keyPath)",
+                    keyPath: flat.keyPath,
+                    value: flat.value,
+                    status: classify(value: flat.value),
+                    origin: .body
+                ))
+            }
+        }
+        return result
+    }
+
+    static func grouped(from row: Row) -> [(status: FieldCaptureStatus, fields: [ExtractedField])] {
+        let all = extract(from: row)
+        return FieldCaptureStatus.allCases.compactMap { status in
+            let items = all.filter { $0.status == status }
+            return items.isEmpty ? nil : (status, items)
+        }
+    }
+
+    static func fingerprintingGrid(for row: Row) -> FingerprintingGridSummary? {
+        guard let finding = row.findings.first(where: { $0.category == "fingerprinting" }) else {
+            return nil
+        }
+        var queryLookup: [String: String] = [:]
+        for pair in row.query {
+            queryLookup[pair.key] = pair.value
+        }
+
+        let observedSet: Set<String>
+        if let evidenceFields = finding.evidence?.fields, !evidenceFields.isEmpty {
+            observedSet = Set(evidenceFields)
+        } else {
+            observedSet = Set(row.query.map(\.key))
+        }
+
+        let missingSet: Set<String>
+        if let explicitMissing = finding.missingFields {
+            missingSet = Set(explicitMissing)
+        } else {
+            missingSet = SiftBaseline.keySet.subtracting(observedSet)
+        }
+
+        let additional: [String]
+        if let explicitAdditional = finding.additionalFields {
+            additional = explicitAdditional.sorted()
+        } else {
+            additional = observedSet.subtracting(SiftBaseline.keySet).sorted()
+        }
+
+        var matchedCount = 0
+        let cells: [BaselineGridItem] = SiftBaseline.keys.map { key in
+            if missingSet.contains(key) {
+                return BaselineGridItem(key: key, state: .missing, value: nil)
+            }
+            matchedCount += 1
+            let val = queryLookup[key]
+            let state: BaselineCellState = (val == "[redacted]") ? .redacted : .retained
+            return BaselineGridItem(key: key, state: state, value: val)
+        }
+
+        return FingerprintingGridSummary(
+            inference: finding.inference,
+            matchedCount: matchedCount,
+            totalBaseline: SiftBaseline.keys.count,
+            missingFields: missingSet.sorted(),
+            additionalFields: additional,
+            cells: cells
+        )
+    }
+}
+
+// MARK: - 3-Tab Detail Inspector View
+
+enum DetailTab: String, CaseIterable, Sendable, Identifiable {
+    case whatLeft = "What Left"
+    case connection = "Connection & Trust"
+    case rawJSON = "Raw JSON"
+
+    var id: String { rawValue }
+}
+
+struct DetailInspector: View {
+    @ObservedObject var model: Recorder
+    @State private var tab: DetailTab = .whatLeft
+    @State private var copiedJSON = false
+
+    init(model: Recorder, initialTab: DetailTab = .whatLeft) {
+        self.model = model
+        self._tab = State(initialValue: initialTab)
+    }
+
+    var body: some View {
+        if let item = model.current {
+            VStack(spacing: 0) {
+                // Header & Tab Selector
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(item.method)
+                            .font(.caption.bold().monospaced())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(Color.accentColor)
+                        Text(item.host)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        VisibilityTierBadge(tier: item.visibilityTier)
+                    }
+
+                    if !item.path.isEmpty {
+                        Text(item.path)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                    }
+
+                    Picker("Inspector tab", selection: $tab) {
+                        ForEach(DetailTab.allCases) { t in
+                            Text(t.rawValue).tag(t)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                .padding(12)
+                .background(Color(nsColor: .controlBackgroundColor))
+
+                Divider()
+
+                switch tab {
+                case .whatLeft:
+                    WhatLeftTabView(row: item)
+                case .connection:
+                    ConnectionTrustTabView(row: item)
+                case .rawJSON:
+                    RawJSONTabView(details: item.details, copied: $copiedJSON)
+                }
+            }
+            .background(Color(nsColor: .windowBackgroundColor))
+        } else {
+            ContentUnavailableView(
+                "Select an exchange",
+                systemImage: "sidebar.right",
+                description: Text("Click a host, timeline marker, or exchange row to inspect what left your Mac.")
+            )
+        }
+    }
+}
+
+// MARK: - Tab 1: What Left
+
+private struct WhatLeftTabView: View {
+    let row: Row
+
+    private var groups: [(status: FieldCaptureStatus, fields: [ExtractedField])] {
+        DetailFieldExtractor.grouped(from: row)
+    }
+
+    private var fingerprintGrid: FingerprintingGridSummary? {
+        DetailFieldExtractor.fingerprintingGrid(for: row)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !row.findings.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Observed Inferences")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        ForEach(row.findings) { finding in
+                            HStack(spacing: 8) {
+                                CategoryBadge(category: finding.category)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(finding.inference)
+                                        .font(.callout.weight(.medium))
+                                    Text("Confidence: \(finding.confidence)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(8)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
+                            )
+                        }
+                    }
+                }
+
+                if let grid = fingerprintGrid {
+                    FingerprintingBaselineCard(summary: grid)
+                }
+
+                if groups.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(
+                            row.visibilityTier == .opaqueTunnel
+                                ? "Opaque encrypted tunnel — no payload fields visible"
+                                : "No outbound query or JSON body fields captured",
+                            systemImage: row.visibilityTier == .opaqueTunnel ? "lock.fill" : "doc.text"
+                        )
+                        .font(.callout.weight(.medium))
+
+                        if !row.requestState.isEmpty {
+                            Text("Request body state: \(row.requestState) (\(ByteFormatter.format(row.requestBytes)))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    ForEach(groups, id: \.status) { group in
+                        FieldGroupCard(status: group.status, fields: group.fields)
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+}
+
+struct FingerprintingBaselineCard: View {
+    let summary: FingerprintingGridSummary
+
+    private let columns = [GridItem(.adaptive(minimum: 52, maximum: 76), spacing: 5)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("78-Field Fingerprinting Baseline", systemImage: "square.grid.3x3.fill")
+                    .font(.subheadline.bold())
+                Spacer()
+                Text("\(summary.matchedCount) / \(summary.totalBaseline) matched")
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.18), in: Capsule())
+                    .foregroundStyle(.orange)
+            }
+
+            HStack(spacing: 12) {
+                Label("\(summary.matchedCount) present", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Label("\(summary.missingFields.count) missing", systemImage: "minus.circle")
+                    .foregroundStyle(.secondary)
+                Label("\(summary.additionalFields.count) unexpected", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(summary.additionalFields.isEmpty ? Color.secondary : Color.orange)
+            }
+            .font(.caption)
+
+            if !summary.additionalFields.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Newly Added / Unexpected Fields")
+                        .font(.caption.bold())
+                        .foregroundStyle(.orange)
+                    FlowChipLayout(spacing: 6) {
+                        ForEach(summary.additionalFields, id: \.self) { key in
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.caption2)
+                                Text(key)
+                                    .font(.caption.bold().monospaced())
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.22), in: Capsule())
+                            .foregroundStyle(.orange)
+                            .overlay(Capsule().strokeBorder(Color.orange.opacity(0.6), lineWidth: 0.75))
+                        }
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 5) {
+                ForEach(summary.cells) { cell in
+                    BaselineFieldChip(cell: cell)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.orange.opacity(0.4), lineWidth: 1)
+        )
+    }
+}
+
+private struct BaselineFieldChip: View {
+    let cell: BaselineGridItem
+
+    private var bg: Color {
+        switch cell.state {
+        case .retained: .green.opacity(0.16)
+        case .redacted: .purple.opacity(0.18)
+        case .missing: .secondary.opacity(0.08)
+        }
+    }
+
+    private var fg: Color {
+        switch cell.state {
+        case .retained: .primary
+        case .redacted: .purple
+        case .missing: .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if cell.state == .redacted {
+                Image(systemName: "lock.fill").font(.system(size: 8))
+            }
+            Text(cell.key)
+                .font(.caption2.monospaced())
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 4)
+        .background(bg, in: RoundedRectangle(cornerRadius: 5))
+        .foregroundStyle(fg)
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(
+                    cell.state == .missing ? Color.secondary.opacity(0.25) : Color.clear,
+                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 2])
+                )
+        )
+        .help(helpText)
+    }
+
+    private var helpText: String {
+        switch cell.state {
+        case .retained: "\(cell.key) = \(cell.value ?? "(present)")"
+        case .redacted: "\(cell.key): redacted credential"
+        case .missing: "\(cell.key): absent in this request"
+        }
+    }
+}
+
+private struct FieldGroupCard: View {
+    let status: FieldCaptureStatus
+    let fields: [ExtractedField]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: status.systemImage)
+                    .foregroundStyle(status.color)
+                Text(status.rawValue)
+                    .font(.subheadline.bold())
+                Spacer()
+                Text("\(fields.count)")
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(status.color.opacity(0.15), in: Capsule())
+                    .foregroundStyle(status.color)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(fields) { field in
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(field.origin.rawValue.uppercased())
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
+                            .foregroundStyle(.secondary)
+                        Text(field.keyPath)
+                            .font(.caption.bold().monospaced())
+                            .textSelection(.enabled)
+                        Spacer(minLength: 8)
+                        Text(field.value)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(status == .retained ? Color.primary : status.color)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                    }
+                    if field.id != fields.last?.id {
+                        Divider().opacity(0.4)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
+        )
+    }
+}
+
+// MARK: - Tab 2: Connection & Trust
+
+private struct ConnectionTrustTabView: View {
+    let row: Row
+
+    private var sentRatio: Double {
+        let total = max(1, row.requestBytes + row.responseBytes)
+        return Double(row.requestBytes) / Double(total)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Attribution Card
+                InspectorSectionCard(title: "Local Client Attribution", systemImage: "app.connected.to.app.below.fill") {
+                    if let client = row.client {
+                        LabeledRow("Application", value: client.app)
+                        LabeledRow("Process", value: client.process, monospaced: true)
+                        LabeledRow("PID", value: String(client.pid), monospaced: true)
+                    } else {
+                        Text("Unattributed (pre-attribution record or short-lived local process)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                // Visibility & Trust Card
+                InspectorSectionCard(title: "Visibility & Trust Tier", systemImage: row.visibilityTier.systemImage) {
+                    HStack {
+                        VisibilityTierBadge(tier: row.visibilityTier)
+                        Spacer()
+                        Text(row.coverage.isEmpty ? "unknown" : row.coverage)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(row.visibilityTier.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Divider()
+                    LabeledRow("Protocol", value: row.protocolName.isEmpty ? "—" : row.protocolName, monospaced: true)
+                    LabeledRow("Status", value: row.status == 0 ? "—" : String(row.status), monospaced: true)
+                    LabeledRow("Duration", value: "\(row.duration) ms", monospaced: true)
+                    LabeledRow("Session", value: row.session, monospaced: true)
+                    if row.time > 0 {
+                        LabeledRow("Observed", value: row.timestampDate.formatted(date: .abbreviated, time: .standard))
+                    }
+                }
+
+                // TLS / Tunnel Failure Card
+                if row.tlsFailure != nil || row.tunnelFailure != nil {
+                    InspectorSectionCard(title: "Primary Failure Evidence", systemImage: "exclamationmark.triangle.fill") {
+                        if let tls = row.tlsFailure {
+                            LabeledRow("TLS failure", value: tls, monospaced: true)
+                        }
+                        if let progress = row.tlsProgress {
+                            LabeledRow("TLS progress", value: progress, monospaced: true)
+                        }
+                        if let tf = row.tunnelFailure {
+                            LabeledRow("Tunnel failure", value: tf.summary, monospaced: true)
+                            LabeledRow("Client EOF", value: tf.clientEof ? "yes" : "no", monospaced: true)
+                            LabeledRow("Origin EOF", value: tf.originEof ? "yes" : "no", monospaced: true)
+                        }
+                    }
+                }
+
+                // Directional Byte Comparison Bar
+                InspectorSectionCard(title: "Directional Transfer", systemImage: "arrow.up.arrow.down") {
+                    HStack {
+                        Label("↑ Sent \(ByteFormatter.format(row.requestBytes))", systemImage: "arrow.up.right")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Label("↓ Received \(ByteFormatter.format(row.responseBytes))", systemImage: "arrow.down.left")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(.blue)
+                    }
+
+                    GeometryReader { geo in
+                        let width = max(geo.size.width, 1)
+                        let sentWidth = (row.totalBytes == 0) ? width * 0.5 : max(4, width * sentRatio)
+                        HStack(spacing: 2) {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color.orange)
+                                .frame(width: sentWidth)
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color.blue)
+                        }
+                    }
+                    .frame(height: 10)
+
+                    HStack {
+                        Text("Request state: \(row.requestState.isEmpty ? "—" : row.requestState)")
+                        Spacer()
+                        Text("Response state: \(row.responseState.isEmpty ? "—" : row.responseState)")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+
+                // Headers Summary
+                if !row.requestHeaders.isEmpty || !row.responseHeaders.isEmpty {
+                    InspectorSectionCard(title: "Headers", systemImage: "list.bullet") {
+                        if !row.requestHeaders.isEmpty {
+                            Text("Request Headers")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            ForEach(row.requestHeaders) { h in
+                                LabeledRow(h.key, value: h.value, monospaced: true)
+                            }
+                        }
+                        if !row.responseHeaders.isEmpty {
+                            if !row.requestHeaders.isEmpty { Divider() }
+                            Text("Response Headers")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            ForEach(row.responseHeaders) { h in
+                                LabeledRow(h.key, value: h.value, monospaced: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+}
+
+// MARK: - Tab 3: Raw JSON
+
+private struct RawJSONTabView: View {
+    let details: String
+    @Binding var copied: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Pretty-printed exchange JSON")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(copied ? "Copied" : "Copy JSON", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                    ScopedLauncher.copyToPasteboard(details)
+                    copied = true
+                }
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+
+            Divider()
+
+            ScrollView([.vertical, .horizontal]) {
+                Text(details)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+        }
+    }
+}
+
+// MARK: - Reusable Shared Badges & Layout Helpers
+
+struct VisibilityTierBadge: View {
+    let tier: VisibilityTier
+
+    var body: some View {
+        Label(tier.title, systemImage: tier.systemImage)
+            .font(.caption2.bold())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(tier.color.opacity(0.16), in: Capsule())
+            .foregroundStyle(tier.color)
+    }
+}
+
+struct CategoryBadge: View {
+    let category: String
+
+    var body: some View {
+        let color = TrafficCategory.color(for: category)
+        Label(TrafficCategory.title(for: category), systemImage: TrafficCategory.icon(for: category))
+            .font(.caption2.bold())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.16), in: Capsule())
+            .foregroundStyle(color)
+    }
+}
+
+private struct InspectorSectionCard<Content: View>: View {
+    let title: String
+    let systemImage: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.bold())
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
+        )
+    }
+}
+
+private struct LabeledRow: View {
+    let label: String
+    let value: String
+    var monospaced = false
+
+    init(_ label: String, value: String, monospaced: Bool = false) {
+        self.label = label
+        self.value = value
+        self.monospaced = monospaced
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(monospaced ? .caption.monospaced() : .caption)
+                .foregroundStyle(value == "[redacted]" ? .purple : .primary)
+                .textSelection(.enabled)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+/// Compact wrapping horizontal chip layout for field tags.
+struct FlowChipLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? 360
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += lineHeight + spacing
+                lineHeight = 0
+            }
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return CGSize(width: maxWidth, height: y + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += lineHeight + spacing
+                lineHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
