@@ -52,6 +52,7 @@ struct Proxy {
     loss: Arc<AtomicU64>,
     port: u16,
     phase: watch::Receiver<Phase>,
+    settle: Option<crate::settle::Tracker>,
 }
 struct Pending {
     row: Mutex<Exchange>,
@@ -378,6 +379,12 @@ impl Proxy {
                 .tunnel_without_user_agent
                 .iter()
                 .any(|h| h.eq_ignore_ascii_case(a.host()));
+        // The guard spans connect, upgrade and relay, including early exits.
+        let active = if tunnel {
+            self.settle.as_ref().map(|tracker| tracker.enter())
+        } else {
+            None
+        };
         let inspect = !tunnel
             && self
                 .targets
@@ -397,6 +404,7 @@ impl Proxy {
         p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::ClientUpgrade);
         let upgrade = hyper::upgrade::on(&mut req);
         tokio::spawn(async move {
+            let _active = active;
             let Ok(stream) = upgrade.await else {
                 p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::UpgradeFailed);
                 return;
@@ -543,7 +551,13 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         let port = listener.local_addr()?.port();
         let connector = connector(cfg.upstream_ca)?;
         let (shutdown, phase) = watch::channel(Phase::Running);
+        let settle = cfg
+            .settle_ms
+            .map(Duration::from_millis)
+            .map(crate::settle::Tracker::start)
+            .transpose()?;
         let proxy = Proxy {
+            settle,
             phase,
             schema,
             client: Client::builder(TokioExecutor::new()).build(connector),

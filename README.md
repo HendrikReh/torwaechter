@@ -48,6 +48,14 @@ Restore client routing before stopping the proxy. On SIGINT or SIGTERM the recor
 
 A completed opaque relay has coverage `tunnel`. A socket failure has coverage `tunnel-error` and the optional `tunnel_failure` object records the side, operation, error category and whether either side had already reached EOF. For a CONNECT interrupted before relay startup, see `interrupted_at` for the last setup stage. A redundant shutdown on a socket already disconnected after EOF is harmless. Active relays that exceed the shared deadline have coverage `tunnel-drain-timeout`. Other cancellations during relay use `tunnel-interrupted`. Byte counts include successful writes to each destination even on partial relays. They cannot establish HTTP status or delivery. Earlier versions could leave open tunnels as `interrupted` without final counts.
 
+### Waiting for mixed clients to finish
+
+For a client with many background connections, add `--settle-ms 150000` to the mixed-client example. After moving routing back to normal, send SIGUSR1 once to that recorder process. Only send it to a process started with this option. Wait for a JSON line on standard output containing `settle`. The recorder keeps accepting connections and leaves both halves of every tunnel open.
+
+The timer starts on the signal. `quiet` is true after one uninterrupted second with no selected CONNECTs in setup or relay. New arrivals reset that quiet period. The event also includes the initial and remaining counts and elapsed milliseconds. A deadline reached with connections still open is reported as `quiet: false`. It never forces a socket closed. The counts cover only opaque tunnels selected by `--tunnel-without-user-agent`. They cannot guarantee that an application has finished working or will stay idle.
+
+For a controlled test, keep the listener available until the client quits, then stop recording and remove temporary trust before restarting the client. A peer can still abort a connection. `audit` counts TCP resets by socket side under `tunnel_resets` as a subset of `tunnel-error`. The socket side describes where the proxy observed a reset. It does not identify which process or network device caused it. No encrypted operations are replayed.
+
 ## Privacy and coverage
 
 * Metadata omits paths, headers, parameters and content. Audit keeps ordered query fields, masks known secrets and records JSON shape. Developer retains sanitized structured JSON and forms. Custom keeps values selected by `--include field1,field2`. `--redact name` adds exclusions. Secret exclusions win.

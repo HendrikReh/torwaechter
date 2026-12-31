@@ -68,6 +68,18 @@ pub struct Failure {
     pub origin_eof: bool,
 }
 
+impl Failure {
+    pub fn reset_side(&self) -> Option<&'static str> {
+        if !matches!(self.kind, Kind::Reset) {
+            return None;
+        }
+        Some(match self.side {
+            Side::Origin => "origin",
+            Side::Client => "client",
+        })
+    }
+}
+
 struct Endpoint<T> {
     stream: T,
     side: Side,

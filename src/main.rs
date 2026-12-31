@@ -5,6 +5,7 @@ mod plugin;
 mod policy;
 mod proxy;
 mod reports;
+mod settle;
 mod store;
 mod stream;
 mod tls;
@@ -69,6 +70,9 @@ pub struct Record {
     /// Shared grace period in milliseconds for active connections after stop.
     #[arg(long, default_value_t=2000,value_parser=clap::value_parser!(u64).range(0..=120000))]
     drain_ms: u64,
+    /// SIGUSR1 requests a bounded wait for selective tunnels to finish naturally.
+    #[arg(long, requires="tunnel_without_user_agent", value_parser=clap::value_parser!(u64).range(1100..=300000))]
+    settle_ms: Option<u64>,
     /// Exact hostnames to inspect with explicit client trust. Other HTTPS is tunneled.
     #[arg(long, value_delimiter = ',')]
     inspect: Vec<String>,

@@ -321,6 +321,67 @@ class Record(unittest.TestCase):
         self.assertEqual(rows[0]['interrupted_at'],'client-handshake')
         self.assertNotIn('tunnel_failure',rows[0])
 
+    def test_wait_for_tunnels(self):
+        import signal,socket,select
+        p=self.start('--inspect','127.0.0.1','--leaf-out',str(self.dir/'server.pem'),
+                     '--tunnel-without-user-agent','127.0.0.1','--settle-ms','4000')
+        c,s=self.tunnel_pair()
+        c.sendall(b'q')
+        self.assertEqual(s.recv(1),b'q')
+        p.send_signal(signal.SIGUSR1)
+        self.assertFalse(select.select([s,p.stdout],[],[],.2)[0])
+        s.sendall(b'late')
+        self.assertEqual(c.recv(4),b'late')
+        c.shutdown(socket.SHUT_WR)
+        self.assertEqual(s.recv(1),b'')
+        s.shutdown(socket.SHUT_WR)
+        self.assertEqual(c.recv(1),b'')
+        self.assertTrue(select.select([p.stdout],[],[],4)[0])
+        event=json.loads(p.stdout.readline())['settle']
+        self.assertEqual((event['initial'],event['remaining'],event['quiet']),(1,0,True))
+        self.assertEqual(self.read(p)[0]['coverage'],'tunnel')
+
+    def test_settle_deadline_never_closes_sockets(self):
+        import signal,socket,select
+        p=self.start('--inspect','127.0.0.1','--leaf-out',str(self.dir/'server.pem'),
+                     '--tunnel-without-user-agent','127.0.0.1','--settle-ms','1200')
+        c,s=self.tunnel_pair()
+        p.send_signal(signal.SIGUSR1)
+        self.assertTrue(select.select([p.stdout],[],[],4)[0])
+        event=json.loads(p.stdout.readline())['settle']
+        self.assertEqual((event['initial'],event['remaining'],event['quiet']),(1,1,False))
+        c.sendall(b'q')
+        self.assertEqual(s.recv(1),b'q')
+        s.sendall(b'a')
+        self.assertEqual(c.recv(1),b'a')
+        c.shutdown(socket.SHUT_WR)
+        self.assertEqual(s.recv(1),b'')
+        s.shutdown(socket.SHUT_WR)
+        self.assertEqual(c.recv(1),b'')
+        self.assertEqual(self.read(p)[0]['coverage'],'tunnel')
+
+    def test_client_reset(self):
+        import socket,struct
+        p=self.start()
+        client,origin=self.tunnel_pair()
+        client.sendall(b'hello')
+        self.assertEqual(origin.recv(5),b'hello')
+        origin.sendall(b'ok')
+        self.assertEqual(client.recv(2),b'ok')
+        client.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))
+        client.close()
+        try:
+            self.assertEqual(origin.recv(1),b'')
+        except ConnectionResetError:
+            pass
+        rows=self.read(p)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['coverage'],'tunnel-error')
+        self.assertEqual(rows[0]['tunnel_failure']['side'],'client')
+        self.assertEqual(rows[0]['tunnel_failure']['kind'],'reset')
+        report=json.loads(subprocess.check_output(self.cli+['audit'],env=self.env))
+        self.assertEqual(report['tunnel_resets'],{'client':1})
+
     def test_tunnel_reset(self):
         import socket,struct
         p=self.start()
@@ -342,6 +403,8 @@ class Record(unittest.TestCase):
         self.assertEqual(rows[0]['tunnel_failure'],{'side':'origin','operation':'read','kind':'reset',
                                               'client_eof':False,'origin_eof':False})
         self.assertEqual((rows[0]['request']['bytes'],rows[0]['response']['bytes']),(5,3))
+        report=json.loads(subprocess.check_output(self.cli+['audit'],env=self.env))
+        self.assertEqual(report['tunnel_resets'],{'origin':1})
 
     def test_passthrough(self):
         origin=self.local_tls()

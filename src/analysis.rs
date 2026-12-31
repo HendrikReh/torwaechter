@@ -80,9 +80,13 @@ pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result
     let mut matches = 0u64;
     let mut tls_failures = BTreeMap::new();
     let mut peer_closures = BTreeMap::new();
+    let mut tunnel_resets = BTreeMap::new();
     let mut records = 0u64;
     db.visit(session, u32::MAX, |r| {
         records += 1;
+        if let Some(side) = r.tunnel_failure.and_then(|failure| failure.reset_side()) {
+            *tunnel_resets.entry(side).or_insert(0_u64) += 1;
+        }
         if r.coverage == "connect-closed-before-tls" || r.tls_failure == Some(Failure::PeerClosed) {
             *peer_closures
                 .entry(r.tls_progress.unwrap_or(Progress::Unknown))
@@ -106,7 +110,7 @@ pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result
         Ok(())
     })?;
     Ok(
-        json!({"records":records,"coverage":counts,"tls_failures":tls_failures,"peer_closures":peer_closures,"matches":matches,"findings":findings_list,
+        json!({"records":records,"coverage":counts,"tls_failures":tls_failures,"peer_closures":peer_closures,"tunnel_resets":tunnel_resets,"matches":matches,"findings":findings_list,
         "omitted":matches.saturating_sub(1000),"scope":"Recorded exchanges only. Route matches do not establish ownership, purpose or complete application coverage."}),
     )
 }
