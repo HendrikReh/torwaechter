@@ -74,9 +74,13 @@ pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result
     let mut counts = BTreeMap::new();
     let mut findings_list = vec![];
     let mut matches = 0u64;
+    let mut tls_failures = BTreeMap::new();
     let mut records = 0u64;
     db.visit(session, u32::MAX, |r| {
         records += 1;
+        if let Some(reason) = r.tls_failure {
+            *tls_failures.entry(reason).or_insert(0_u64) += 1;
+        }
         *counts.entry(r.coverage.clone()).or_insert(0_u64) += 1;
         for mut f in findings(&r, &BUILTIN)
             .into_iter()
@@ -92,7 +96,7 @@ pub fn report(db: &Store, session: Option<&str>, extra: Option<&Path>) -> Result
         Ok(())
     })?;
     Ok(
-        json!({"records":records,"coverage":counts,"matches":matches,"findings":findings_list,
+        json!({"records":records,"coverage":counts,"tls_failures":tls_failures,"matches":matches,"findings":findings_list,
         "omitted":matches.saturating_sub(1000),"scope":"Recorded exchanges only. Route matches do not establish ownership, purpose or complete application coverage."}),
     )
 }

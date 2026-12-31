@@ -71,6 +71,9 @@ pub struct Record {
     /// New file for this session's public root. Never installed by Torwaechter.
     #[arg(long)]
     ca_out: Option<PathBuf>,
+    /// Export only a self-signed, non-CA TLS server certificate for direct trust.
+    #[arg(long, conflicts_with = "ca_out")]
+    leaf_out: Option<PathBuf>,
     /// Use only this trusted public root for lab origins instead of public roots.
     #[arg(long)]
     upstream_ca: Option<PathBuf>,

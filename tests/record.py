@@ -94,6 +94,62 @@ class Record(unittest.TestCase):
         c.close()
         return result.status,data
 
+    def test_scoped_leaf(self):
+        origin=self.local_tls()
+        leaf=self.dir/'server.pem'
+        p=self.start('--inspect','127.0.0.1,example.test','--leaf-out',str(leaf),
+                     '--upstream-ca',str(origin))
+        self.assertNotIn('PRIVATE',leaf.read_text())
+        info=subprocess.check_output(['openssl','x509','-in',leaf,'-noout','-text'],text=True)
+        self.assertIn('CA:FALSE',info)
+        self.assertIn('Digital Signature',info)
+        self.assertNotIn('Certificate Sign',info)
+        self.assertIn('DNS:example.test',info)
+        self.assertIn('IP Address:127.0.0.1',info)
+        self.assertEqual(self.https(leaf),(200,b'/beacon?a=first'))
+        # A normal client must reject the same certificate without explicit trust.
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            self.https(origin)
+        import socket
+        with socket.create_connection(('127.0.0.1',self.proxy),timeout=6) as sock:
+            addr=f'127.0.0.1:{self.port}'
+            sock.sendall(f'CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n'.encode())
+            reply=b''
+            while b'\r\n\r\n' not in reply:
+                packet=sock.recv(1024)
+                self.assertTrue(packet)
+                reply+=packet
+            self.assertIn(b' 200 ',reply)
+            context=ssl.create_default_context(cafile=str(leaf))
+            with self.assertRaises(ssl.SSLCertVerificationError) as err:
+                context.wrap_socket(sock,server_hostname='outside.test')
+            self.assertIn('hostname',str(err.exception).lower())
+        rows=self.read(p)
+        failed=[r for r in rows if r['coverage']=='tls-handshake-failed']
+        self.assertEqual(len(failed),2)
+        self.assertTrue(all(r['tls_failure'] in ('unknown-ca','bad-certificate','certificate-unknown') for r in failed))
+        self.assertTrue(any(r['coverage']=='tls-established' and 'tls_failure' not in r for r in rows))
+        self.assertNotIn('outside.test',str(rows))
+        report=json.loads(subprocess.check_output(self.cli+['audit'],env=self.env))
+        self.assertEqual(sum(report['tls_failures'].values()),2)
+        self.assertEqual(report['coverage']['tls-handshake-failed'],2)
+
+    def test_leaf_output_boundaries(self):
+        existing=self.dir/'existing.pem'
+        existing.write_text('leave intact')
+        fresh=self.dir/'fresh.pem'
+        root=self.dir/'ca.pem'
+        for leaf,args in [(fresh,[]),(fresh,['--inspect','*.test']),
+                          (fresh,['--inspect','example.test','--ca-out',str(root)]),
+                          (existing,['--inspect','example.test'])]:
+            with self.subTest(args=args):
+                attempt=subprocess.run(self.cli+['record','--port','0','--leaf-out',str(leaf),*args],
+                                       env=self.env,capture_output=True,timeout=8)
+                self.assertNotEqual(attempt.returncode,0)
+                self.assertEqual(existing.read_text(),'leave intact')
+                self.assertFalse(root.exists())
+                self.assertFalse(fresh.exists())
+
     def test_trust(self):
         origin=self.local_tls()
         ca=self.dir/'session.pem'

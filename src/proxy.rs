@@ -391,9 +391,18 @@ impl Proxy {
                 return;
             }
             let Some(tls) = self.tls.clone() else { return };
-            let Ok(Ok(stream)) = timeout(Duration::from_secs(15), tls.accept(io)).await else {
-                p.row.lock().unwrap().coverage = "tls-handshake-failed".into();
-                return;
+            let handshake = timeout(Duration::from_secs(15), tls.accept(io))
+                .await
+                .map_err(|_| tls::Failure::Timeout)
+                .and_then(|r| r.map_err(|e| tls::Failure::from_io(&e)));
+            let stream = match handshake {
+                Ok(stream) => stream,
+                Err(reason) => {
+                    let mut row = p.row.lock().unwrap();
+                    row.coverage = "tls-handshake-failed".into();
+                    row.tls_failure = Some(reason);
+                    return;
+                }
             };
             p.row.lock().unwrap().coverage = "tls-established".into();
             drop(p);
@@ -436,15 +445,18 @@ fn connector(root: Option<std::path::PathBuf>) -> Result<HttpsConnector<HttpConn
 }
 
 pub fn run(mut db: Store, cfg: Record) -> Result<()> {
-    ensure!(
-        cfg.inspect.is_empty() == cfg.ca_out.is_none(),
-        "use --inspect and --ca-out together"
-    );
-    let session = crate::store::random_id()?[..16].to_owned();
-    let tls = cfg
+    let export = cfg
         .ca_out
         .as_deref()
-        .map(|path| tls::scoped(&cfg.inspect, path))
+        .map(tls::Export::Root)
+        .or_else(|| cfg.leaf_out.as_deref().map(tls::Export::Leaf));
+    ensure!(
+        cfg.inspect.is_empty() == export.is_none(),
+        "use --inspect with either --ca-out or --leaf-out"
+    );
+    let session = crate::store::random_id()?[..16].to_owned();
+    let tls = export
+        .map(|output| tls::scoped(&cfg.inspect, output))
         .transpose()?;
     let schema = cfg
         .grpc_schema

@@ -16,6 +16,10 @@ target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile audit
 
 Configure one consenting client to use HTTP proxy 127.0.0.1 port 8877. Stop with Ctrl-C to drain the writer. Standard HTTPS connections are opaque tunnels with byte counts. For an isolated lab client, start a new session with `--inspect example.test --ca-out session.pem` and explicitly trust that public certificate only in that client. Use a fresh file for each run. The signer is dropped before listening. The leaf key lives only in memory. The certificate expires in 24 hours. Remove the client trust setting and public file afterwards. No pinning bypass or verification disable switch is provided. Upstream verification uses public roots or, for a test origin, only the root given with `--upstream-ca`.
 
+For clients that support direct server certificate trust, the CLI also accepts `--inspect example.test --leaf-out server.pem`. Choose one output mode per session. This public certificate is self-signed, has CA disabled and permits digital signatures for TLS server authentication. Its subject alternative names contain the complete inspection list. All listed hosts share one key, so keep the list narrow. Only trust the exact session certificate for SSL and remove trust when finished. The CLI makes no changes to system trust. [Chromium on macOS](https://chromium.googlesource.com/chromium/src/+/main/net/cert/internal/trust_store_mac.cc#113) ignores trust settings that include a hostname policy string.
+
+For failed client TLS negotiations, `list` includes a bounded `tls_failure` category and `audit` aggregates `tls_failures`. An unknown CA alert reports the client's reason for rejecting a chain. A peer closing the socket alone cannot identify the cause. Older records keep their coverage counts without a reason.
+
 ```sh
 target/debug/torwaechter --db "$HOME/torwaechter.db" list --filter 'method == GET and host endswith "example.test"'
 target/debug/torwaechter --db "$HOME/torwaechter.db" list --session SESSION_ID
