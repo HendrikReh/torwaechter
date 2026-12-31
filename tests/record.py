@@ -360,6 +360,25 @@ class Record(unittest.TestCase):
         self.assertEqual(c.recv(1),b'')
         self.assertEqual(self.read(p)[0]['coverage'],'tunnel')
 
+    def test_client_reset_with_late_origin_response(self):
+        import socket,struct
+        p=self.start()
+        client,origin=self.tunnel_pair()
+        client.sendall(b'hello')
+        self.assertEqual(origin.recv(5),b'hello')
+        client.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))
+        client.close()
+        self.assertEqual(origin.recv(1),b'')
+        origin.sendall(b'late bytes')
+        origin.shutdown(socket.SHUT_WR)
+        rows=self.read(p)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['coverage'],'tunnel-error')
+        self.assertEqual(rows[0]['tunnel_failure']['side'],'client')
+        self.assertEqual(rows[0]['tunnel_failure']['kind'],'reset')
+        self.assertEqual(rows[0]['response']['bytes'],0)
+        self.assertEqual(rows[0]['request']['bytes'],5)
+
     def test_client_reset(self):
         import socket,struct
         p=self.start()

@@ -205,6 +205,22 @@ impl<C, O> Drop for Transfer<'_, C, O> {
     }
 }
 
+// A reset ends forwarding. Closing the other socket with unread data can
+// then send a second RST. Send FIN and allow a bounded amount of late data
+// to drain. Nothing received here can be delivered to the disconnected peer.
+async fn finish_peer(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
+    use tokio::{
+        io::{self, AsyncReadExt, AsyncWriteExt},
+        time::{Duration, timeout},
+    };
+
+    let _ = timeout(Duration::from_millis(250), async {
+        stream.shutdown().await?;
+        io::copy(&mut stream.take(64 * 1024), &mut io::sink()).await
+    })
+    .await;
+}
+
 pub async fn relay(
     client: impl AsyncRead + AsyncWrite + Unpin,
     origin: impl AsyncRead + AsyncWrite + Unpin,
@@ -220,12 +236,65 @@ pub async fn relay(
     };
     let result = copy_bidirectional(&mut transfer.client, &mut transfer.origin).await;
     transfer.outcome = Some(result.is_ok());
+    // Freeze the original failure and transfer counters even if the global
+    // shutdown deadline cancels this cleanup. Bypass Endpoint accounting.
+    if matches!(
+        transfer.client.failure,
+        Some(Failure {
+            kind: Kind::Reset,
+            ..
+        })
+    ) && !transfer.origin.eof
+    {
+        finish_peer(&mut transfer.origin.stream).await;
+    } else if matches!(
+        transfer.origin.failure,
+        Some(Failure {
+            kind: Kind::Reset,
+            ..
+        })
+    ) && !transfer.client.eof
+    {
+        finish_peer(&mut transfer.client.stream).await;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn reset_cleanup_accepts_late_bytes_without_forwarding() {
+        use tokio::io::AsyncReadExt;
+        let (mut socket, mut peer) = tokio::io::duplex(16);
+        let closing = tokio::spawn(async move { finish_peer(&mut socket).await });
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        // More than the pipe capacity, so the receiver has to drain the data.
+        peer.write_all(&[1; 128]).await.unwrap();
+        peer.shutdown().await.unwrap();
+        closing.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reset_cleanup_bounds_both_bytes_and_time() {
+        use tokio::time::{Duration, timeout};
+        let (mut socket, _idle) = tokio::io::duplex(16);
+        timeout(Duration::from_secs(2), finish_peer(&mut socket))
+            .await
+            .unwrap();
+        let (mut socket, mut peer) = tokio::io::duplex(1024);
+        let writer = tokio::spawn(async move {
+            let mut sent = 0;
+            while peer.write_all(&[0; 1024]).await.is_ok() {
+                sent += 1024;
+            }
+            sent
+        });
+        finish_peer(&mut socket).await;
+        drop(socket);
+        assert!(writer.await.unwrap() <= 65536 + 1024);
+    }
 
     struct Disconnect(ErrorKind);
     impl AsyncWrite for Disconnect {

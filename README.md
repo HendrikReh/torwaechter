@@ -48,6 +48,8 @@ Restore client routing before stopping the proxy. On SIGINT or SIGTERM the recor
 
 A completed opaque relay has coverage `tunnel`. A socket failure has coverage `tunnel-error` and the optional `tunnel_failure` object records the side, operation, error category and whether either side had already reached EOF. For a CONNECT interrupted before relay startup, see `interrupted_at` for the last setup stage. A redundant shutdown on a socket already disconnected after EOF is harmless. Active relays that exceed the shared deadline have coverage `tunnel-drain-timeout`. Other cancellations during relay use `tunnel-interrupted`. Byte counts include successful writes to each destination even on partial relays. They cannot establish HTTP status or delivery. Earlier versions could leave open tunnels as `interrupted` without final counts.
 
+After a TCP reset, the relay stops forwarding and sends FIN to the surviving socket if it has not already reached EOF. It discards up to 64 KiB of late data for up to 250 ms to reduce secondary resets caused by closing a socket with unread data. The shared shutdown deadline still applies. The original reset remains a tunnel error. Discarded bytes never count as forwarded traffic.
+
 ### Waiting for mixed clients to finish
 
 For a client with many background connections, add `--settle-ms 150000` to the mixed-client example. After moving routing back to normal, send SIGUSR1 once to that recorder process. Only send it to a process started with this option. Wait for a JSON line on standard output containing `settle`. The recorder keeps accepting connections and leaves both halves of every tunnel open.
