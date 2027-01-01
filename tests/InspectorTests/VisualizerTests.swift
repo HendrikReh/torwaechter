@@ -901,10 +901,25 @@ enum SyntheticFixtures {
     let tmp = FileManager.default.temporaryDirectory.appending(path: "monitor-helpers-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: tmp) }
     let app = tmp.appending(path: "Example.app")
+    let framework = app.appending(path: "Contents/Frameworks/Core.framework")
     let helper1 = app.appending(path: "Contents/Frameworks/Example Helper.app")
-    let helper2 = app.appending(path: "Contents/Frameworks/Core.framework/Versions/1.0/Helpers/Example Network Helper.app")
+    let helper2 = framework.appending(path: "Versions/1.0/Helpers/Example Network Helper.app")
     try FileManager.default.createDirectory(at: helper1.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: helper2.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
+    // Mirror Chrome's framework layout with sibling symlinks next to Versions/ so symlink
+    // handling cannot accidentally skip descending into Versions/ or duplicate helpers.
+    try FileManager.default.createSymbolicLink(
+        at: framework.appending(path: "Versions/Current"),
+        withDestinationURL: URL(fileURLWithPath: "1.0")
+    )
+    try FileManager.default.createSymbolicLink(
+        at: framework.appending(path: "Helpers"),
+        withDestinationURL: URL(fileURLWithPath: "Versions/Current/Helpers")
+    )
+    try FileManager.default.createSymbolicLink(
+        at: framework.appending(path: "Resources"),
+        withDestinationURL: URL(fileURLWithPath: "Versions/Current/Resources")
+    )
 
     let found = Monitor.bundleAndHelperURLs(for: app).map(\.lastPathComponent)
     #expect(found.first == "Example.app")

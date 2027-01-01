@@ -23,26 +23,30 @@ import Security
             url.appending(path: "Contents/Library/LoginItems")
         ]
         var seenPaths: Set<String> = [url.standardizedFileURL.path]
-        for root in searchRoots where fm.fileExists(atPath: root.path) {
-            guard let enumerator = fm.enumerator(
-                at: root,
+
+        func walk(_ directory: URL) {
+            guard let items = try? fm.contentsOfDirectory(
+                at: directory,
                 includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                 options: [.skipsHiddenFiles]
-            ) else { continue }
-            for case let item as URL in enumerator {
+            ) else { return }
+            for item in items.sorted(by: { $0.path < $1.path }) {
                 let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                if values?.isSymbolicLink == true {
-                    enumerator.skipDescendants()
-                    continue
-                }
-                if values?.isDirectory == true && item.pathExtension.lowercased() == "app" {
+                if values?.isSymbolicLink == true { continue }
+                guard values?.isDirectory == true else { continue }
+                if item.pathExtension.lowercased() == "app" {
                     let canonical = item.standardizedFileURL.path
                     if seenPaths.insert(canonical).inserted {
                         targets.append(item)
                     }
-                    enumerator.skipDescendants()
+                    continue
                 }
+                walk(item)
             }
+        }
+
+        for root in searchRoots where fm.fileExists(atPath: root.path) {
+            walk(root)
         }
         return targets
     }
