@@ -49,6 +49,27 @@ fn passphrase(path: &Path) -> Result<Zeroizing<String>> {
     }
 }
 
+/// Recorded traffic is sensitive local data. A database that already exists (or was
+/// copied in) keeps its previous mode, so restrict it and its sidecars to the owner.
+fn restrict_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut candidates = vec![path.to_path_buf()];
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        candidates.push(sidecar.into());
+    }
+    for candidate in candidates {
+        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if meta.file_type().is_file() && meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
 pub struct Store(Connection);
 impl Store {
     pub fn open(path: &Path, create: bool) -> Result<Self> {
@@ -73,6 +94,7 @@ impl Store {
                 .mode(0o600)
                 .open(path)?;
         }
+        restrict_permissions(path)?;
         let db = Connection::open(path)?;
         db.pragma_update(None, "key", key)?;
         let version: String = db
@@ -266,6 +288,23 @@ mod tests {
         r.time = 0;
         db.add(&r)?;
         assert_eq!(db.trim(30, 100_000)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn existing_database_permissions_are_restricted() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("loose.db");
+        drop(Store::keyed(&path, "ephemeral testing passphrase", true)?);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        let wal = dir.path().join("loose.db-wal");
+        std::fs::write(&wal, b"")?;
+        std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o644))?;
+        restrict_permissions(&path)?;
+        for p in [&path, &wal] {
+            assert_eq!(std::fs::metadata(p)?.permissions().mode() & 0o777, 0o600);
+        }
         Ok(())
     }
 
