@@ -205,6 +205,15 @@ _clean_path() {
   raw="${raw%"${raw##*[![:space:]]}"}"
   if [[ "$raw" == \'*\' || "$raw" == \"*\" ]]; then
     raw="${raw:1:${#raw}-2}"
+  else
+    # Terminal.app drag-and-drop escapes spaces and shell metacharacters with backslashes.
+    local unescaped
+    unescaped="$(printf '%s' "$raw" | sed -E 's/\\([^A-Za-z0-9_.\/:-])/\1/g')"
+    if [[ ! -e "$raw" && -e "$unescaped" ]]; then
+      raw="$unescaped"
+    elif [[ "$raw" == *'\ '* ]]; then
+      raw="$unescaped"
+    fi
   fi
   raw="${raw/#\~/$HOME}"
   printf '%s' "$raw"
