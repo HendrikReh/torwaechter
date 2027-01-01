@@ -9,5 +9,5 @@ cp "$FLOW_PROFILE" "$ext/Contents/embedded.provisionprofile"
 cp "$APP_PROFILE" "$APP/Contents/embedded.provisionprofile"
 prov_ent=$(mktemp)
 trap 'rm -f "$prov_ent"' EXIT
-sed "s/\$(TeamIdentifierPrefix)/$TEAM_ID./g" Packaging/provider.entitlements > "$prov_ent"
+sed -e "s/\$(TeamIdentifierPrefix)/$TEAM_ID./g" -e "s/\$(TeamIdentifier)/$TEAM_ID/g" Packaging/provider.entitlements > "$prov_ent"
 codesign --force --timestamp --options runtime --sign "$SIGN_IDENTITY" --entitlements "$prov_ent" "$ext"

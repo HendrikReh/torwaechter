@@ -24,7 +24,7 @@ if [[ "${WITH_EXTENSION:-0}" == 1 ]]; then
     bash scripts/embed-provider.sh
     host_ent=$(mktemp)
     trap 'rm -f "$host_ent"' EXIT
-    sed "s/\$(TeamIdentifierPrefix)/$TEAM_ID./g" Packaging/host.entitlements > "$host_ent"
+    sed -e "s/\$(TeamIdentifierPrefix)/$TEAM_ID./g" -e "s/\$(TeamIdentifier)/$TEAM_ID/g" Packaging/host.entitlements > "$host_ent"
     codesign --force "$stamp" --options runtime --sign "$identity" --entitlements "$host_ent" "$APP"
 else
     codesign --force "$stamp" --options runtime --sign "$identity" "$APP"
