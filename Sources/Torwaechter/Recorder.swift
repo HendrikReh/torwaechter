@@ -1,0 +1,441 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Recorder State Model
+
+@MainActor final class Recorder: ObservableObject {
+    @Published var rows: [Row] = []
+    @Published var stats: StatsReport?
+    @Published var inflight: InFlightSnapshot?
+    @Published var lostRecords = 0
+    @Published var directSockets: DirectSocketSummary?
+    @Published var viewMode: ViewMode = .visualize
+    @Published var showTerminalDrawer: Bool = false
+    @Published var selectedApp: String?
+    @Published var running = false
+    @Published var paused = false
+    @Published var message = "Ready"
+    @Published var filter = ""
+    @Published var error = ""
+    @Published var profile = UserDefaults.standard.string(forKey: "defaultProfile") ?? "audit"
+    @Published var appLabel = ""
+    @Published var rootURL: URL?
+    @Published var expires: Date?
+    @Published var activeSessionID: String?
+    @Published var redactions = ""
+    @Published var include = ""
+    @Published var hosts = ""
+    @Published var port = "8877"
+    @Published var certMode: CertMode = .ca
+    @Published var tunnelWithoutUA = ""
+    @Published var selectedPreset: LaunchPresetKind = .claudeDesktop
+    @Published var customTargetPath = ""
+    @Published var selected: String?
+    @Published var session: String?
+    @Published var saved = UserDefaults.standard.stringArray(forKey: "filters") ?? []
+    @Published var appearance = AppearanceMode(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
+    }
+
+    let terminal = ScopedTerminalSession()
+    private var child: Process?
+    private var reading = false
+    private var lastQueryKey: String?
+    private var lastWrite: Date?
+    private var stdoutBuffer = ""
+    private var openTerminalOnStart = false
+    private var statsAvailable = true
+    private var socketWatchTask: Task<Void, Never>?
+
+    func toggleAppearance(current: ColorScheme) {
+        appearance = appearance.toggled(from: current)
+    }
+
+    func applyPreset(_ preset: LaunchPresetKind) {
+        selectedPreset = preset
+        let config = preset.defaults
+        appLabel = config.appLabel
+        profile = config.profile
+        hosts = config.hosts
+        certMode = config.certMode
+        tunnelWithoutUA = config.tunnelWithoutUA
+    }
+
+    var current: Row? {
+        rows.first { $0.id == selected }
+    }
+
+    var visibleRows: [Row] {
+        rows.filter { row in
+            if let session, row.session != session { return false }
+            if let selectedApp {
+                let rowApp = row.client?.app ?? "Unattributed"
+                if rowApp.caseInsensitiveCompare(selectedApp) != .orderedSame { return false }
+            }
+            return true
+        }
+    }
+
+    var effectiveStats: StatsReport {
+        if let stats { return stats }
+        return StatsReport.synthesized(from: visibleRows)
+    }
+
+    var allApps: [AppStat] {
+        if let stats, !stats.apps.isEmpty {
+            return stats.apps
+        }
+        return StatsReport.synthesized(from: rows).apps
+    }
+
+    var sessions: [String] {
+        var set = Set(rows.map(\.session))
+        if let activeSessionID, !activeSessionID.isEmpty {
+            set.insert(activeSessionID)
+        }
+        return set.sorted()
+    }
+
+    var scopedLaunchCommand: String {
+        ScopedLauncher.launchCommand(
+            port: port,
+            certPath: hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : rootURL?.path,
+            certMode: certMode,
+            preset: selectedPreset,
+            customTarget: customTargetPath
+        )
+    }
+
+    func loadProfile(for label: String) {
+        let defaults = UserDefaults.standard
+        profile = defaults.string(forKey: "profile." + label) ?? defaults.string(forKey: "defaultProfile") ?? "audit"
+        redactions = defaults.string(forKey: "redact." + label) ?? defaults.string(forKey: "defaultRedact") ?? ""
+        include = defaults.string(forKey: "include." + label) ?? defaults.string(forKey: "defaultInclude") ?? ""
+    }
+
+    func rememberProfile() {
+        let defaults = UserDefaults.standard
+        defaults.set(profile, forKey: appLabel.isEmpty ? "defaultProfile" : "profile." + appLabel)
+        defaults.set(redactions, forKey: appLabel.isEmpty ? "defaultRedact" : "redact." + appLabel)
+        defaults.set(include, forKey: appLabel.isEmpty ? "defaultInclude" : "include." + appLabel)
+    }
+
+    func clearPublicRoot() {
+        if let rootURL { try? FileManager.default.removeItem(at: rootURL) }
+        rootURL = nil
+        expires = nil
+    }
+
+    func buildRecordArguments(certURL: URL?) -> [String] {
+        var args = ["record", "--port", port, "--profile", profile, "--live-progress"]
+        if !redactions.isEmpty { args += ["--redact", redactions] }
+        if profile == "custom" && !include.isEmpty { args += ["--include", include] }
+        let trimmedHosts = hosts.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHosts.isEmpty {
+            args += ["--inspect", trimmedHosts]
+            if let certURL {
+                args += [certMode.flag, certURL.path]
+            }
+            let trimmedBypass = tunnelWithoutUA.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedBypass.isEmpty {
+                args += ["--tunnel-without-user-agent", trimmedBypass]
+            }
+        }
+        return args
+    }
+
+    func start(openTerminalOnReady: Bool = false) {
+        guard child == nil else { return }
+        openTerminalOnStart = openTerminalOnReady
+        do {
+            try FileManager.default.createDirectory(
+                at: Engine.directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            clearPublicRoot()
+            stdoutBuffer = ""
+            inflight = nil
+            lostRecords = 0
+            directSockets = nil
+            let trimmedHosts = hosts.trimmingCharacters(in: .whitespacesAndNewlines)
+            let certURL: URL?
+            if !trimmedHosts.isEmpty {
+                let root = Engine.directory.appending(path: UUID().uuidString + ".pem")
+                rootURL = root
+                expires = Date().addingTimeInterval(86400)
+                certURL = root
+                message = "Client trust file  \(root.path)"
+            } else {
+                certURL = nil
+                message = "HTTPS tunnels only"
+            }
+
+            let args = buildRecordArguments(certURL: certURL)
+            let p = Engine.command(args)
+            let cliPath = p.executableURL?.path ?? Engine.executable.path
+            guard FileManager.default.isExecutableFile(atPath: cliPath) else {
+                clearPublicRoot()
+                self.error = "Recorder CLI not found at \(cliPath)"
+                return
+            }
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    return
+                }
+                Task { @MainActor in
+                    self?.consumeProcessOutput(data)
+                }
+            }
+            p.terminationHandler = { [weak self] process in
+                Task { @MainActor in
+                    self?.stopDirectSocketWatcher()
+                    self?.clearPublicRoot()
+                    self?.child = nil
+                    self?.running = false
+                    self?.openTerminalOnStart = false
+                    self?.inflight = nil
+                    self?.message = process.terminationStatus == 0 ? "Stopped" : "Recording failed"
+                    await self?.reload(force: true)
+                }
+            }
+            self.error = ""
+            try p.run()
+            child = p
+            startDirectSocketWatcher()
+        } catch {
+            clearPublicRoot()
+            self.error = error.localizedDescription
+        }
+    }
+
+    func consumeProcessOutput(_ data: Data) {
+        stdoutBuffer += String(decoding: data, as: UTF8.self)
+        let lines = stdoutBuffer.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count > 1 else {
+            // Handle single complete JSON object without trailing newline
+            if let trimmed = parseJSONLineIfComplete(stdoutBuffer) {
+                handleProcessLine(trimmed)
+                stdoutBuffer = ""
+            }
+            return
+        }
+        for line in lines.dropLast() {
+            handleProcessLine(String(line))
+        }
+        stdoutBuffer = String(lines.last ?? "")
+    }
+
+    private func parseJSONLineIfComplete(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{") && trimmed.hasSuffix("}"),
+              (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) != nil else {
+            return nil
+        }
+        return trimmed
+    }
+
+    func handleProcessLine(_ rawLine: String) {
+        let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty else { return }
+        let lineData = Data(line.utf8)
+        if let update = InFlightSnapshot.decodeProgress(lineData) {
+            inflight = update.snapshot.active > 0 ? update.snapshot : nil
+            if let lost = update.lost { lostRecords = lost }
+            return
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
+            if let sid = obj["session"] as? String {
+                activeSessionID = sid
+            }
+            if let boundPort = obj["port"] as? Int {
+                port = String(boundPort)
+                running = true
+                if openTerminalOnStart {
+                    openTerminalOnStart = false
+                    runInScopedTerminal()
+                }
+            }
+            return
+        }
+        error = line
+    }
+
+    private func startDirectSocketWatcher() {
+        stopDirectSocketWatcher()
+        let watchTarget = targetAppForDirectWatcher
+        guard !watchTarget.isEmpty else { return }
+        let childPID = child?.processIdentifier ?? 0
+        socketWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let target = await MainActor.run { self?.targetAppForDirectWatcher ?? "" }
+                if target.isEmpty { break }
+                let summary = await Task.detached {
+                    DirectSocketWatcher.scan(appName: target, excludingPIDs: [getpid(), childPID])
+                }.value
+                await MainActor.run {
+                    if self?.running == true || self?.child != nil {
+                        self?.directSockets = summary
+                    }
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func stopDirectSocketWatcher() {
+        socketWatchTask?.cancel()
+        socketWatchTask = nil
+    }
+
+    var targetAppForDirectWatcher: String {
+        if let selectedApp, !selectedApp.isEmpty, selectedApp != "Unattributed" {
+            return selectedApp
+        }
+        if !appLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return appLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
+    func stop() {
+        stopDirectSocketWatcher()
+        if child?.isRunning == true { child?.interrupt() }
+    }
+
+    func runInScopedTerminal() {
+        if viewMode != .terminal {
+            showTerminalDrawer = true
+        }
+        terminal.run(command: scopedLaunchCommand)
+    }
+
+    func shutdown() {
+        terminal.stop()
+        stop()
+        child?.waitUntilExit()
+        clearPublicRoot()
+    }
+
+    func combinedListFilter() -> String {
+        let trimmed = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let selectedApp, !selectedApp.isEmpty, selectedApp != "Unattributed" else {
+            return trimmed
+        }
+        let escaped = selectedApp
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let appClause = "app == \"\(escaped)\""
+        if trimmed.isEmpty { return appClause }
+        if trimmed.localizedCaseInsensitiveContains("app ==") { return trimmed }
+        return "\(appClause) and \(trimmed)"
+    }
+
+    func applyHostFilter(_ host: String) {
+        let clause = "host == \(host)"
+        if filter.trimmingCharacters(in: .whitespacesAndNewlines) == clause {
+            filter = ""
+        } else {
+            filter = clause
+            if let match = visibleRows.first(where: { $0.host == host }) {
+                selected = match.id
+            }
+        }
+        Task { await reload(force: true) }
+    }
+
+    func selectExchange(in bucket: TimelineBucket, preferringFindings: Bool, preferringErrors: Bool) {
+        let startMs = bucket.bucketMs
+        let endMs = bucket.bucketMs + 5000
+        let inBucket = visibleRows.filter { $0.time >= startMs && $0.time < endMs }
+        if preferringFindings, let found = inBucket.first(where: { !$0.findings.isEmpty }) {
+            selected = found.id
+            return
+        }
+        if preferringErrors, let err = inBucket.first(where: {
+            $0.visibilityTier == .tlsFailed || $0.visibilityTier == .tunnelError || $0.status >= 400
+        }) {
+            selected = err.id
+            return
+        }
+        if let first = inBucket.first {
+            selected = first.id
+        }
+    }
+
+    func reload(force: Bool = false) async {
+        guard !reading, !paused, FileManager.default.fileExists(atPath: Engine.db.path) else { return }
+        let modified = try? Engine.db.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        let listQuery = combinedListFilter()
+        let queryKey = "\(session ?? "")|\(selectedApp ?? "")|\(listQuery)"
+        if !force && lastQueryKey == queryKey && modified == lastWrite { return }
+        reading = true
+        defer { reading = false }
+
+        let activeSession = session
+        let activeApp = selectedApp
+        let rawFilter = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldQueryStats = statsAvailable
+
+        do {
+            let (decodedRows, decodedStats, statsUnsupported) = try await Task.detached { () throws -> ([Row], StatsReport?, Bool) in
+                var listArgs = ["list", "--limit", "250", "--filter", listQuery]
+                if let activeSession, !activeSession.isEmpty {
+                    listArgs += ["--session", activeSession]
+                }
+                let listData = try Engine.read(listArgs)
+                let rows = try Row.decode(listData)
+
+                if !shouldQueryStats {
+                    return (rows, nil, true)
+                }
+
+                var statsArgs = ["stats", "--bucket-ms", "5000"]
+                if let activeSession, !activeSession.isEmpty {
+                    statsArgs += ["--session", activeSession]
+                }
+                if let activeApp, !activeApp.isEmpty, activeApp != "Unattributed" {
+                    statsArgs += ["--app", activeApp]
+                }
+                if !rawFilter.isEmpty {
+                    statsArgs += ["--filter", rawFilter]
+                }
+                do {
+                    let statsData = try Engine.read(statsArgs)
+                    let report = try StatsReport.decode(statsData)
+                    return (rows, report, false)
+                } catch {
+                    let msg = error.localizedDescription.lowercased()
+                    if msg.contains("unrecognized subcommand") || msg.contains("unknown subcommand") || msg.contains("invalid subcommand") {
+                        return (rows, nil, true)
+                    }
+                    // Gracefully degrade to synthesized stats if stats command fails temporarily
+                    return (rows, nil, false)
+                }
+            }.value
+
+            if queryKey == "\(session ?? "")|\(selectedApp ?? "")|\(combinedListFilter())" {
+                rows = decodedRows
+                if statsUnsupported {
+                    statsAvailable = false
+                }
+                stats = decodedStats ?? StatsReport.synthesized(from: decodedRows)
+                lastQueryKey = queryKey
+                lastWrite = modified
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func save() {
+        guard !filter.isEmpty, !saved.contains(filter) else { return }
+        saved.append(filter)
+        UserDefaults.standard.set(saved, forKey: "filters")
+    }
+}

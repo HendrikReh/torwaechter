@@ -1,0 +1,190 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Navigation, Recording & Appearance Modes
+
+enum ViewMode: String, CaseIterable, Sendable, Identifiable {
+    case visualize
+    case exchanges
+    case compare
+    case terminal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .visualize: "Visualize"
+        case .exchanges: "Exchanges"
+        case .compare: "Compare"
+        case .terminal: "Terminal"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .visualize: "chart.bar.xaxis"
+        case .exchanges: "list.bullet.rectangle"
+        case .compare: "arrow.left.arrow.right"
+        case .terminal: "terminal"
+        }
+    }
+}
+
+enum CertMode: String, CaseIterable, Sendable, Identifiable {
+    case ca
+    case leaf
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ca: "Session CA (--ca-out)"
+        case .leaf: "Direct Leaf (--leaf-out)"
+        }
+    }
+
+    var flag: String {
+        switch self {
+        case .ca: "--ca-out"
+        case .leaf: "--leaf-out"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .ca:
+            "Exports an ephemeral session CA PEM for NODE_EXTRA_CA_CERTS / SSL_CERT_FILE (best for Node/CLI tools like Claude Code)."
+        case .leaf:
+            "Exports a self-signed non-CA leaf server cert for direct trust (best for Electron/Chromium apps like Claude for Mac)."
+        }
+    }
+}
+
+enum AppearanceMode: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+
+    func toggled(from active: ColorScheme) -> AppearanceMode {
+        switch self {
+        case .light: .dark
+        case .dark: .light
+        case .system: active == .dark ? .light : .dark
+        }
+    }
+}
+
+enum ByteFormatter {
+    static func format(_ bytes: Int) -> String {
+        let absVal = abs(bytes)
+        let sign = bytes < 0 ? "-" : ""
+        if absVal < 1024 {
+            return "\(sign)\(absVal) B"
+        } else if absVal < 1024 * 1024 {
+            return String(format: "%@%.1f KB", sign, Double(absVal) / 1024.0)
+        } else if absVal < 1024 * 1024 * 1024 {
+            return String(format: "%@%.2f MB", sign, Double(absVal) / (1024.0 * 1024.0))
+        } else {
+            return String(format: "%@%.2f GB", sign, Double(absVal) / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    static func signedDelta(_ delta: Int) -> String {
+        if delta == 0 { return "0 B" }
+        return (delta > 0 ? "+" : "") + format(delta)
+    }
+}
+
+// MARK: - CLI Engine
+
+enum Engine {
+    static var executable: URL {
+        let directory = Bundle.main.executableURL?.deletingLastPathComponent()
+        if let local = directory?.appendingPathComponent("torwaechter-cli"),
+           FileManager.default.isExecutableFile(atPath: local.path) { return local }
+        #if DEBUG
+        // Development fallback (`swift run` / `swift test` build into `<repo>/.build/...`).
+        // A packaged `.app` bundle never runs a CLI relative to the workspace or current directory.
+        if Bundle.main.bundleURL.pathExtension != "app",
+           let components = directory?.pathComponents,
+           let buildIndex = components.lastIndex(of: ".build"),
+           buildIndex > 0 {
+            let repoRoot = URL(fileURLWithPath: NSString.path(withComponents: Array(components[..<buildIndex])))
+            let devCLI = repoRoot.appending(path: "target/debug/torwaechter")
+            if FileManager.default.isExecutableFile(atPath: devCLI.path) {
+                return devCLI
+            }
+            return URL(filePath: FileManager.default.currentDirectoryPath).appending(path: "target/debug/torwaechter")
+        }
+        #endif
+        return (directory ?? Bundle.main.bundleURL).appendingPathComponent("torwaechter-cli")
+    }
+
+    static var directory: URL {
+        URL.applicationSupportDirectory.appending(path: "Torwaechter", directoryHint: .isDirectory)
+    }
+
+    static var db: URL { directory.appending(path: "sessions.db") }
+
+    static func command(_ args: [String]) -> Process {
+        let p = Process()
+        p.executableURL = executable
+        p.arguments = ["--db", db.path] + args
+        return p
+    }
+
+    /// Runs the Rust CLI without passing `--db` (used for DB-free commands like `sockets`).
+    static func runCLI(_ args: [String]) throws -> Data {
+        let p = Process()
+        p.executableURL = executable
+        p.arguments = args
+        let cliPath = p.executableURL?.path ?? executable.path
+        guard FileManager.default.isExecutableFile(atPath: cliPath) else {
+            throw NSError(
+                domain: "Torwaechter",
+                code: 127,
+                userInfo: [NSLocalizedDescriptionKey: "Recorder CLI not found at \(cliPath)"]
+            )
+        }
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        try p.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw NSError(
+                domain: "Torwaechter",
+                code: Int(p.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: String(decoding: data.prefix(500), as: UTF8.self)]
+            )
+        }
+        return data
+    }
+
+    static func read(_ args: [String]) throws -> Data {
+        try runCLI(["--db", db.path] + args)
+    }
+}

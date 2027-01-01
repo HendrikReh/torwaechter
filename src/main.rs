@@ -77,6 +77,13 @@ enum Command {
     Delete {
         session: String,
     },
+    /// Inspect active external sockets owned by an app's process tree via read-only libproc.
+    Sockets {
+        #[arg(long)]
+        app: String,
+        #[arg(long = "exclude-pid")]
+        exclude_pid: Vec<i32>,
+    },
 }
 #[derive(Args)]
 pub struct Record {
@@ -118,11 +125,19 @@ pub struct Record {
 }
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Command::Sockets { app, exclude_pid } = cli.command {
+        println!(
+            "{}",
+            serde_json::to_string(&proc::scan_direct_sockets(&app, &exclude_pid))?
+        );
+        return Ok(());
+    }
     let mut db = Store::open(
         &cli.db,
         matches!(cli.command, Command::Record(_) | Command::Import { .. }),
     )?;
     match cli.command {
+        Command::Sockets { .. } => unreachable!(),
         Command::Compare { first, second } => println!(
             "{}",
             serde_json::to_string_pretty(&reports::compare(&db, &first, &second)?)?

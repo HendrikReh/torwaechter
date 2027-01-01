@@ -495,48 +495,31 @@ enum SyntheticFixtures {
     #expect(spacedCmd.contains("'/Applications/My Test.app/Contents/MacOS/My Test'"))
 }
 
-@Test func directSocketWatcherProcessTreeAndLoopbackFiltering() {
-    let processes: [ProcessNode] = [
-        ProcessNode(pid: 1, ppid: 0, name: "launchd", path: "/sbin/launchd"),
-        ProcessNode(pid: 100, ppid: 1, name: "Claude", path: "/Applications/Claude.app/Contents/MacOS/Claude"),
-        ProcessNode(pid: 101, ppid: 100, name: "Claude Helper", path: "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"),
-        ProcessNode(pid: 102, ppid: 101, name: "node", path: "/usr/local/bin/node"),
-        ProcessNode(pid: 200, ppid: 1, name: "claude", path: "/usr/local/bin/claude"),
-        ProcessNode(pid: 201, ppid: 200, name: "git", path: "/usr/bin/git"),
-        ProcessNode(pid: 300, ppid: 1, name: "Safari", path: "/Applications/Safari.app/Contents/MacOS/Safari")
-    ]
-
-    let claudeCodeTree = DirectSocketAnalyzer.matchingProcessTreePIDs(appName: "Claude Code", processes: processes)
-    #expect(claudeCodeTree == [200, 201])
-
-    let claudeDesktopTree = DirectSocketAnalyzer.matchingProcessTreePIDs(appName: "Claude", processes: processes)
-    #expect(claudeDesktopTree == [100, 101, 102])
-
-    // Verify loopback classification
-    let loopbackIPv4 = UInt32(0x7F00_0001).bigEndian // 127.0.0.1
-    let externalIPv4 = UInt32(0x0101_0101).bigEndian // 1.1.1.1
-    #expect(DirectSocketAnalyzer.classifyIPv4(loopbackIPv4) == .loopback)
-    #expect(DirectSocketAnalyzer.classifyIPv4(0) == .unspecified)
-    #expect(DirectSocketAnalyzer.classifyIPv4(externalIPv4) == .external)
-
-    var loopback6 = in6_addr()
-    withUnsafeMutableBytes(of: &loopback6) { $0[15] = 1 }
-    #expect(DirectSocketAnalyzer.classifyIPv6(loopback6) == .loopback)
-
-    let sockets: [ObservedSocket] = [
-        ObservedSocket(pid: 200, remotePort: 8877, isTCP: true, addressKind: .loopback),
-        ObservedSocket(pid: 200, remotePort: 443, isTCP: true, addressKind: .external),
-        ObservedSocket(pid: 201, remotePort: 443, isTCP: true, addressKind: .external),
-        ObservedSocket(pid: 201, remotePort: 53, isTCP: false, addressKind: .external),
-        ObservedSocket(pid: 300, remotePort: 443, isTCP: true, addressKind: .external) // different app
-    ]
-
-    let summary = DirectSocketAnalyzer.summarize(appName: "Claude Code", matchedPIDs: claudeCodeTree, sockets: sockets)
+@Test func directSocketSummaryDecodingAndBadgeFormatting() throws {
+    let payload = """
+    {"app_name":"Claude Code","matched_pid_count":2,"total_external":3,"port_443_count":2,"port_53_count":1,"other_port_count":0}
+    """
+    let summary = try DirectSocketSummary.decode(Data(payload.utf8))
+    #expect(summary.appName == "Claude Code")
+    #expect(summary.matchedPIDCount == 2)
     #expect(summary.totalExternal == 3)
     #expect(summary.port443Count == 2)
     #expect(summary.port53Count == 1)
     #expect(summary.otherPortCount == 0)
     #expect(summary.badgeText == "Direct (unproxied) sockets: 3 (443: 2, 53: 1)")
+
+    let empty = DirectSocketSummary.empty(appName: "Claude Code")
+    #expect(empty.badgeText == "Direct (unproxied) sockets: 0")
+
+    let withOther = DirectSocketSummary(
+        appName: "Claude",
+        matchedPIDCount: 3,
+        totalExternal: 4,
+        port443Count: 2,
+        port53Count: 1,
+        otherPortCount: 1
+    )
+    #expect(withOther.badgeText == "Direct (unproxied) sockets: 4 (443: 2, 53: 1, other: 1)")
 }
 
 @Test func detailInspectorFieldGroupingAnd78FieldGrid() {
