@@ -258,7 +258,7 @@ impl Body for Tap {
 }
 impl Drop for Tap {
     fn drop(&mut self) {
-        let mut r = self.pending.row.lock().unwrap();
+        let mut r = self.pending.row.lock().unwrap_or_else(|e| e.into_inner());
         let side = if self.reply {
             &mut r.response
         } else {
@@ -281,6 +281,16 @@ impl Drop for Tap {
         }
     }
 }
+/// Maximum number of simultaneously served client connections. Excess
+/// connections are closed immediately instead of consuming tasks and descriptors.
+const MAX_CONNECTIONS: usize = 4096;
+
+/// True when the request authority points back at this proxy's own port.
+/// An omitted port means the scheme default (80 for plain HTTP, 443 for HTTPS).
+fn loops_to_proxy(a: &Authority, default_port: u16, port: u16) -> bool {
+    a.port_u16().unwrap_or(default_port) == port
+}
+
 fn reply(status: u16) -> Response<Wire> {
     Response::builder()
         .status(status)
@@ -347,7 +357,7 @@ impl Proxy {
             ..Default::default()
         };
         {
-            let mut r = p.row.lock().unwrap();
+            let mut r = p.row.lock().unwrap_or_else(|e| e.into_inner());
             if reply {
                 r.response = side
             } else {
@@ -355,7 +365,7 @@ impl Proxy {
             }
         }
         let descriptor = self.schema.as_ref().and_then(|pool| {
-            let r = p.row.lock().unwrap();
+            let r = p.row.lock().unwrap_or_else(|e| e.into_inner());
             let (service, name) = r.path.strip_prefix('/')?.split_once('/')?;
             let method = pool
                 .get_service_by_name(service)?
@@ -406,11 +416,19 @@ impl Proxy {
         let Some(a) = req.uri().authority().cloned() else {
             return Ok(reply(400));
         };
-        if a.as_str().contains('@') || a.port_u16() == Some(self.port) {
+        let default_port = if req.uri().scheme_str() == Some("https") {
+            443
+        } else {
+            80
+        };
+        if a.as_str().contains('@') || loops_to_proxy(&a, default_port, self.port) {
             return Ok(reply(400));
         }
         let p = self.pending(&req, a.to_string(), false);
-        self.policy.target(req.uri(), &mut p.row.lock().unwrap());
+        self.policy.target(
+            req.uri(),
+            &mut p.row.lock().unwrap_or_else(|e| e.into_inner()),
+        );
         let ws = req
             .headers()
             .get("upgrade")
@@ -444,8 +462,8 @@ impl Proxy {
                     && let Some(downstream) = downstream
                 {
                     let upstream = hyper::upgrade::on(&mut response);
-                    p.row.lock().unwrap().status = 101;
-                    p.row.lock().unwrap().coverage = "websocket".into();
+                    p.row.lock().unwrap_or_else(|e| e.into_inner()).status = 101;
+                    p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage = "websocket".into();
                     tokio::spawn(async move {
                         let Ok((client, server)) = tokio::try_join!(downstream, upstream) else {
                             return;
@@ -458,7 +476,7 @@ impl Proxy {
                             } else {
                                 p.add_inbound(size);
                             }
-                            let mut r = p.row.lock().unwrap();
+                            let mut r = p.row.lock().unwrap_or_else(|e| e.into_inner());
                             let side = if sent {
                                 &mut r.request
                             } else {
@@ -484,14 +502,15 @@ impl Proxy {
                         )
                         .is_err()
                         {
-                            p.row.lock().unwrap().coverage = "websocket-interrupted".into();
+                            p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage =
+                                "websocket-interrupted".into();
                         }
                     });
                     return Ok(response.map(|body| body.boxed()));
                 }
                 let (mut parts, body) = response.into_parts();
                 {
-                    let mut r = p.row.lock().unwrap();
+                    let mut r = p.row.lock().unwrap_or_else(|e| e.into_inner());
                     r.status = parts.status.as_u16();
                     r.coverage = if self.policy.profile == Profile::Metadata {
                         "metadata"
@@ -506,7 +525,7 @@ impl Proxy {
             }
             failure => {
                 let timed = failure.is_err();
-                p.row.lock().unwrap().coverage =
+                p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage =
                     if timed { "timeout" } else { "upstream-error" }.into();
                 Ok(reply(if timed { 504 } else { 502 }))
             }
@@ -519,7 +538,8 @@ impl Proxy {
         let Some(a) = req.uri().authority().cloned() else {
             return Ok(reply(400));
         };
-        if a.as_str().contains('@') || a.port_u16().is_none() || a.port_u16() == Some(self.port) {
+        if a.as_str().contains('@') || a.port_u16().is_none() || loops_to_proxy(&a, 443, self.port)
+        {
             return Ok(reply(400));
         }
         // This is an opt-in routing hint, never a client identity check. Decide
@@ -543,21 +563,30 @@ impl Proxy {
         let p = self.pending(&req, a.to_string(), !inspect);
         let mut upstream = None;
         if !inspect {
-            p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::OriginConnect);
+            p.row
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .interrupted_at = Some(tunnel::Setup::OriginConnect);
             let Ok(Ok(stream)) =
                 timeout(Duration::from_secs(15), TcpStream::connect(a.as_str())).await
             else {
-                p.row.lock().unwrap().coverage = "connect-error".into();
+                p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage = "connect-error".into();
                 return Ok(reply(502));
             };
             upstream = Some(stream);
         }
-        p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::ClientUpgrade);
+        p.row
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .interrupted_at = Some(tunnel::Setup::ClientUpgrade);
         let upgrade = hyper::upgrade::on(&mut req);
         tokio::spawn(async move {
             let _active = active;
             let Ok(stream) = upgrade.await else {
-                p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::UpgradeFailed);
+                p.row
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .interrupted_at = Some(tunnel::Setup::UpgradeFailed);
                 return;
             };
             let io = TokioIo::new(stream);
@@ -566,12 +595,15 @@ impl Proxy {
                 return;
             }
             let Some(tls) = self.tls.clone() else { return };
-            p.row.lock().unwrap().interrupted_at = Some(tunnel::Setup::ClientHandshake);
+            p.row
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .interrupted_at = Some(tunnel::Setup::ClientHandshake);
             let handshake = tls.accept(tls::ObservedIo::new(io)).into_fallible();
             let stream = match timeout(Duration::from_secs(15), handshake).await {
                 Ok(Ok(stream)) => stream,
                 Ok(Err((err, io))) => {
-                    let mut row = p.row.lock().unwrap();
+                    let mut row = p.row.lock().unwrap_or_else(|e| e.into_inner());
                     let reason = tls::Failure::from_io(&err);
                     row.tls_progress = Some(io.progress);
                     if reason == tls::Failure::PeerClosed && io.progress == tls::Progress::BeforeTls
@@ -584,17 +616,20 @@ impl Proxy {
                     return;
                 }
                 Err(_) => {
-                    let mut row = p.row.lock().unwrap();
+                    let mut row = p.row.lock().unwrap_or_else(|e| e.into_inner());
                     row.coverage = "tls-handshake-failed".into();
                     row.tls_failure = Some(tls::Failure::Timeout);
                     return;
                 }
             };
-            p.row.lock().unwrap().coverage = "tls-established".into();
+            p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage = "tls-established".into();
             drop(p);
             let mut phase = self.phase.clone();
             let svc = service_fn(move |req| self.clone().forward(req, Some(a.clone())));
-            let builder = Builder::new(TokioExecutor::new());
+            let mut builder = Builder::new(TokioExecutor::new());
+            // Match the outer listener: bound how long a client may take to send headers.
+            builder.http1().timer(hyper_util::rt::TokioTimer::new());
+            builder.http1().header_read_timeout(Duration::from_secs(30));
             let conn = builder.serve_connection_with_upgrades(TokioIo::new(stream), svc);
             tokio::pin!(conn);
             let result = tokio::select! {
@@ -726,6 +761,7 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         };
         let progress_task = cfg.live_progress.then(|| {
             let inflight = inflight.clone();
+            let loss = loss.clone();
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(1));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -734,12 +770,16 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
                     tick.tick().await;
                     let snap = inflight.snapshot();
                     if snap.active > 0 || was_active {
-                        println!("{}", serde_json::json!({ "inflight": snap }));
+                        println!(
+                            "{}",
+                            serde_json::json!({ "inflight": snap, "lost": loss.load(Ordering::Relaxed) })
+                        );
                         was_active = snap.active > 0;
                     }
                 }
             })
         });
+        let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         let stop = tokio::signal::ctrl_c();
         tokio::pin!(stop);
         let mut terminate =
@@ -751,9 +791,24 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
                 _ = terminate.recv() => break,
                 conn = listener.accept() => conn,
             };
-            let (socket, peer) = conn?;
+            // A failed accept (for example descriptor exhaustion caused by a local
+            // process) must not end the recording session.
+            let (socket, peer) = match conn {
+                Ok(pair) => pair,
+                Err(error) => {
+                    eprintln!("client connection not accepted: {error}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let Ok(permit) = slots.clone().try_acquire_owned() else {
+                eprintln!("connection limit of {MAX_CONNECTIONS} reached: closing new client connection");
+                drop(socket);
+                continue;
+            };
             let mut proxy = proxy.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let proxy_port = proxy.port;
                 proxy.peer_client = tokio::task::spawn_blocking(move || {
                     crate::proc::lookup(peer, proxy_port).map(Arc::new)
@@ -803,4 +858,30 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("recorder panicked"))??;
     ensure!(loss.load(Ordering::Relaxed) == 0, "recording incomplete");
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loop_detection_uses_scheme_default_ports() {
+        let a = |s: &str| s.parse::<Authority>().unwrap();
+        assert!(loops_to_proxy(&a("127.0.0.1"), 80, 80));
+        assert!(!loops_to_proxy(&a("127.0.0.1"), 443, 80));
+        assert!(loops_to_proxy(&a("127.0.0.1:8877"), 80, 8877));
+        assert!(!loops_to_proxy(&a("127.0.0.1:80"), 80, 8877));
+        assert!(!loops_to_proxy(&a("example.test"), 80, 8877));
+    }
+
+    #[test]
+    fn poisoned_row_lock_does_not_panic() {
+        let row = Mutex::new(Exchange::default());
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = row.lock().unwrap();
+            panic!("poison");
+        });
+        assert!(row.is_poisoned());
+        row.lock().unwrap_or_else(|e| e.into_inner()).status = 200;
+    }
 }
