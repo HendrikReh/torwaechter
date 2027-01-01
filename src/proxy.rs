@@ -23,9 +23,10 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap},
     convert::Infallible,
+    net::IpAddr,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, SyncSender},
     },
@@ -169,6 +170,9 @@ struct Proxy {
     settle: Option<crate::settle::Tracker>,
     inflight: InFlightRegistry,
     peer_client: Option<Arc<ClientInfo>>,
+    /// Keeps the per-connection concurrency slot alive across HTTP upgrades
+    /// (CONNECT tunnels, inspected TLS sessions, and WebSocket relays).
+    permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 struct Pending {
     row: Mutex<Exchange>,
@@ -178,6 +182,9 @@ struct Pending {
     inflight: InFlightGuard,
 }
 impl Pending {
+    fn lock_row(&self) -> MutexGuard<'_, Exchange> {
+        self.row.lock().unwrap_or_else(|e| e.into_inner())
+    }
     fn add_outbound(&self, bytes: u64) {
         self.inflight
             .entry
@@ -258,7 +265,7 @@ impl Body for Tap {
 }
 impl Drop for Tap {
     fn drop(&mut self) {
-        let mut r = self.pending.row.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.pending.lock_row();
         let side = if self.reply {
             &mut r.response
         } else {
@@ -285,10 +292,31 @@ impl Drop for Tap {
 /// connections are closed immediately instead of consuming tasks and descriptors.
 const MAX_CONNECTIONS: usize = 4096;
 
-/// True when the request authority points back at this proxy's own port.
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if bare.eq_ignore_ascii_case("localhost") || bare.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+        Err(_) => false,
+    }
+}
+
+/// True when the request authority points back at this proxy's own loopback port.
 /// An omitted port means the scheme default (80 for plain HTTP, 443 for HTTPS).
 fn loops_to_proxy(a: &Authority, default_port: u16, port: u16) -> bool {
-    a.port_u16().unwrap_or(default_port) == port
+    is_loopback_host(a.host()) && a.port_u16().unwrap_or(default_port) == port
 }
 
 fn reply(status: u16) -> Response<Wire> {
@@ -357,7 +385,7 @@ impl Proxy {
             ..Default::default()
         };
         {
-            let mut r = p.row.lock().unwrap_or_else(|e| e.into_inner());
+            let mut r = p.lock_row();
             if reply {
                 r.response = side
             } else {
@@ -365,7 +393,7 @@ impl Proxy {
             }
         }
         let descriptor = self.schema.as_ref().and_then(|pool| {
-            let r = p.row.lock().unwrap_or_else(|e| e.into_inner());
+            let r = p.lock_row();
             let (service, name) = r.path.strip_prefix('/')?.split_once('/')?;
             let method = pool
                 .get_service_by_name(service)?
@@ -425,10 +453,7 @@ impl Proxy {
             return Ok(reply(400));
         }
         let p = self.pending(&req, a.to_string(), false);
-        self.policy.target(
-            req.uri(),
-            &mut p.row.lock().unwrap_or_else(|e| e.into_inner()),
-        );
+        self.policy.target(req.uri(), &mut p.lock_row());
         let ws = req
             .headers()
             .get("upgrade")
@@ -462,9 +487,13 @@ impl Proxy {
                     && let Some(downstream) = downstream
                 {
                     let upstream = hyper::upgrade::on(&mut response);
-                    p.row.lock().unwrap_or_else(|e| e.into_inner()).status = 101;
-                    p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage = "websocket".into();
+                    {
+                        let mut r = p.lock_row();
+                        r.status = 101;
+                        r.coverage = "websocket".into();
+                    }
                     tokio::spawn(async move {
+                        let _permit = self.permit.clone();
                         let Ok((client, server)) = tokio::try_join!(downstream, upstream) else {
                             return;
                         };
@@ -476,7 +505,7 @@ impl Proxy {
                             } else {
                                 p.add_inbound(size);
                             }
-                            let mut r = p.row.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut r = p.lock_row();
                             let side = if sent {
                                 &mut r.request
                             } else {
@@ -502,15 +531,14 @@ impl Proxy {
                         )
                         .is_err()
                         {
-                            p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage =
-                                "websocket-interrupted".into();
+                            p.lock_row().coverage = "websocket-interrupted".into();
                         }
                     });
                     return Ok(response.map(|body| body.boxed()));
                 }
                 let (mut parts, body) = response.into_parts();
                 {
-                    let mut r = p.row.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut r = p.lock_row();
                     r.status = parts.status.as_u16();
                     r.coverage = if self.policy.profile == Profile::Metadata {
                         "metadata"
@@ -525,8 +553,7 @@ impl Proxy {
             }
             failure => {
                 let timed = failure.is_err();
-                p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage =
-                    if timed { "timeout" } else { "upstream-error" }.into();
+                p.lock_row().coverage = if timed { "timeout" } else { "upstream-error" }.into();
                 Ok(reply(if timed { 504 } else { 502 }))
             }
         }
@@ -563,30 +590,22 @@ impl Proxy {
         let p = self.pending(&req, a.to_string(), !inspect);
         let mut upstream = None;
         if !inspect {
-            p.row
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .interrupted_at = Some(tunnel::Setup::OriginConnect);
+            p.lock_row().interrupted_at = Some(tunnel::Setup::OriginConnect);
             let Ok(Ok(stream)) =
                 timeout(Duration::from_secs(15), TcpStream::connect(a.as_str())).await
             else {
-                p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage = "connect-error".into();
+                p.lock_row().coverage = "connect-error".into();
                 return Ok(reply(502));
             };
             upstream = Some(stream);
         }
-        p.row
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .interrupted_at = Some(tunnel::Setup::ClientUpgrade);
+        p.lock_row().interrupted_at = Some(tunnel::Setup::ClientUpgrade);
         let upgrade = hyper::upgrade::on(&mut req);
         tokio::spawn(async move {
             let _active = active;
+            let _permit = self.permit.clone();
             let Ok(stream) = upgrade.await else {
-                p.row
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .interrupted_at = Some(tunnel::Setup::UpgradeFailed);
+                p.lock_row().interrupted_at = Some(tunnel::Setup::UpgradeFailed);
                 return;
             };
             let io = TokioIo::new(stream);
@@ -595,15 +614,12 @@ impl Proxy {
                 return;
             }
             let Some(tls) = self.tls.clone() else { return };
-            p.row
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .interrupted_at = Some(tunnel::Setup::ClientHandshake);
+            p.lock_row().interrupted_at = Some(tunnel::Setup::ClientHandshake);
             let handshake = tls.accept(tls::ObservedIo::new(io)).into_fallible();
             let stream = match timeout(Duration::from_secs(15), handshake).await {
                 Ok(Ok(stream)) => stream,
                 Ok(Err((err, io))) => {
-                    let mut row = p.row.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut row = p.lock_row();
                     let reason = tls::Failure::from_io(&err);
                     row.tls_progress = Some(io.progress);
                     if reason == tls::Failure::PeerClosed && io.progress == tls::Progress::BeforeTls
@@ -616,20 +632,25 @@ impl Proxy {
                     return;
                 }
                 Err(_) => {
-                    let mut row = p.row.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut row = p.lock_row();
                     row.coverage = "tls-handshake-failed".into();
                     row.tls_failure = Some(tls::Failure::Timeout);
                     return;
                 }
             };
-            p.row.lock().unwrap_or_else(|e| e.into_inner()).coverage = "tls-established".into();
+            p.lock_row().coverage = "tls-established".into();
             drop(p);
             let mut phase = self.phase.clone();
             let svc = service_fn(move |req| self.clone().forward(req, Some(a.clone())));
             let mut builder = Builder::new(TokioExecutor::new());
-            // Match the outer listener: bound how long a client may take to send headers.
+            // Match the outer listener: bound slow HTTP/1 headers and stalled HTTP/2 peers.
             builder.http1().timer(hyper_util::rt::TokioTimer::new());
             builder.http1().header_read_timeout(Duration::from_secs(30));
+            builder
+                .http2()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .keep_alive_interval(Some(Duration::from_secs(30)))
+                .keep_alive_timeout(Duration::from_secs(20));
             let conn = builder.serve_connection_with_upgrades(TokioIo::new(stream), svc);
             tokio::pin!(conn);
             let result = tokio::select! {
@@ -758,6 +779,7 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
             port,
             inflight: inflight.clone(),
             peer_client: None,
+            permit: None,
         };
         let progress_task = cfg.live_progress.then(|| {
             let inflight = inflight.clone();
@@ -766,15 +788,18 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
                 let mut tick = tokio::time::interval(Duration::from_secs(1));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut was_active = false;
+                let mut last_lost = 0u64;
                 loop {
                     tick.tick().await;
                     let snap = inflight.snapshot();
-                    if snap.active > 0 || was_active {
+                    let current_lost = loss.load(Ordering::Relaxed);
+                    if snap.active > 0 || was_active || current_lost != last_lost {
                         println!(
                             "{}",
-                            serde_json::json!({ "inflight": snap, "lost": loss.load(Ordering::Relaxed) })
+                            serde_json::json!({ "inflight": snap, "lost": current_lost })
                         );
                         was_active = snap.active > 0;
+                        last_lost = current_lost;
                     }
                 }
             })
@@ -797,18 +822,24 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
                 Ok(pair) => pair,
                 Err(error) => {
                     eprintln!("client connection not accepted: {error}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::select! {
+                        _ = &mut stop => break,
+                        _ = terminate.recv() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    }
                     continue;
                 }
             };
             let Ok(permit) = slots.clone().try_acquire_owned() else {
-                eprintln!("connection limit of {MAX_CONNECTIONS} reached: closing new client connection");
+                eprintln!(
+                    "connection limit of {MAX_CONNECTIONS} reached: closing new client connection"
+                );
                 drop(socket);
                 continue;
             };
             let mut proxy = proxy.clone();
+            proxy.permit = Some(Arc::new(permit));
             tokio::spawn(async move {
-                let _permit = permit;
                 let proxy_port = proxy.port;
                 proxy.peer_client = tokio::task::spawn_blocking(move || {
                     crate::proc::lookup(peer, proxy_port).map(Arc::new)
@@ -850,6 +881,15 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         {
             shutdown.send_replace(Phase::Expired);
         }
+        if cfg.live_progress {
+            let final_lost = loss.load(Ordering::Relaxed);
+            if final_lost > 0 {
+                println!(
+                    "{}",
+                    serde_json::json!({ "inflight": inflight.snapshot(), "lost": final_lost })
+                );
+            }
+        }
         Ok::<(), anyhow::Error>(())
     });
     drop(runtime);
@@ -868,20 +908,45 @@ mod tests {
     fn loop_detection_uses_scheme_default_ports() {
         let a = |s: &str| s.parse::<Authority>().unwrap();
         assert!(loops_to_proxy(&a("127.0.0.1"), 80, 80));
+        assert!(loops_to_proxy(&a("localhost"), 80, 80));
+        assert!(loops_to_proxy(&a("[::1]:8877"), 443, 8877));
+        assert!(loops_to_proxy(&a("0.0.0.0:8877"), 80, 8877));
         assert!(!loops_to_proxy(&a("127.0.0.1"), 443, 80));
         assert!(loops_to_proxy(&a("127.0.0.1:8877"), 80, 8877));
         assert!(!loops_to_proxy(&a("127.0.0.1:80"), 80, 8877));
-        assert!(!loops_to_proxy(&a("example.test"), 80, 8877));
+        assert!(!loops_to_proxy(&a("example.test"), 80, 80));
+        assert!(!loops_to_proxy(&a("example.test:8877"), 80, 8877));
     }
 
     #[test]
     fn poisoned_row_lock_does_not_panic() {
-        let row = Mutex::new(Exchange::default());
-        let _ = std::panic::catch_unwind(|| {
-            let _guard = row.lock().unwrap();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let inflight = InFlightRegistry::default();
+        let pending = Pending {
+            row: Mutex::new(Exchange::default()),
+            start: Instant::now(),
+            tx,
+            loss: Arc::new(AtomicU64::new(0)),
+            inflight: inflight.register("example.test", false),
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = pending.row.lock().unwrap();
             panic!("poison");
-        });
-        assert!(row.is_poisoned());
-        row.lock().unwrap_or_else(|e| e.into_inner()).status = 200;
+        }));
+        assert!(pending.row.is_poisoned());
+        pending.lock_row().status = 200;
+        assert_eq!(pending.lock_row().status, 200);
+    }
+
+    #[test]
+    fn shared_permit_stays_held_across_upgrade_clones() {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let outer = Some(Arc::new(slots.clone().try_acquire_owned().unwrap()));
+        let upgraded = outer.clone();
+        // Simulate outer HTTP/1 connection task completing right after CONNECT 200.
+        drop(outer);
+        assert!(slots.clone().try_acquire_owned().is_err());
+        drop(upgraded);
+        assert!(slots.clone().try_acquire_owned().is_ok());
     }
 }

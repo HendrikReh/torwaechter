@@ -289,8 +289,11 @@ struct Dashboard: View {
                                 .controlSize(.small)
                                 .fixedSize()
                                 Button("Terminal.app", systemImage: "arrow.up.forward.app") {
-                                    if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
-                                        model.error = err
+                                    let command = model.scopedLaunchCommand
+                                    Task {
+                                        if let err = await ScopedLauncher.openScopedTerminal(command: command) {
+                                            model.error = err
+                                        }
                                     }
                                 }
                                 .controlSize(.small)
@@ -306,8 +309,16 @@ struct Dashboard: View {
                 .padding(.vertical, 8)
 
                 if model.lostRecords > 0 {
-                    Text("Recording incomplete: \(model.lostRecords) exchange(s) could not be saved.")
-                        .foregroundStyle(.red)
+                    Label(
+                        "Recording incomplete: \(model.lostRecords) \(model.lostRecords == 1 ? "exchange" : "exchanges") could not be saved.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+                    .textSelection(.enabled)
                 }
                 if !model.error.isEmpty {
                     Text(model.error)

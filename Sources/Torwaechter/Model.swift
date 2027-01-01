@@ -847,18 +847,26 @@ struct InFlightSnapshot: Codable, Sendable, Equatable {
         case inboundBytes = "inbound_bytes"
     }
 
+    struct ProgressUpdate: Sendable, Equatable {
+        let snapshot: InFlightSnapshot
+        let lost: Int?
+    }
+
     private struct Envelope: Codable {
         let inflight: InFlightSnapshot
         let lost: Int?
     }
 
-    /// Exchanges the recorder could not persist, reported alongside live progress.
-    static func decodeLost(_ data: Data) -> Int? {
-        try? JSONDecoder().decode(Envelope.self, from: data).lost
+    /// Decodes a live-progress JSON line once, returning both in-flight activity and any lost-record count.
+    static func decodeProgress(_ data: Data) -> ProgressUpdate? {
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
+            return nil
+        }
+        return ProgressUpdate(snapshot: envelope.inflight, lost: envelope.lost)
     }
 
     static func decodeLine(_ data: Data) -> InFlightSnapshot? {
-        try? JSONDecoder().decode(Envelope.self, from: data).inflight
+        decodeProgress(data)?.snapshot
     }
 
     static func decodeLine(_ string: String) -> InFlightSnapshot? {
@@ -1006,11 +1014,21 @@ enum Engine {
         let directory = Bundle.main.executableURL?.deletingLastPathComponent()
         if let local = directory?.appendingPathComponent("torwaechter-cli"),
            FileManager.default.isExecutableFile(atPath: local.path) { return local }
-        // Development fallback (`swift run` / `swift test` build into .build). A packaged app
-        // never runs a CLI relative to the current directory; a missing bundled CLI fails clearly.
-        if directory?.path.contains("/.build/") == true {
+        #if DEBUG
+        // Development fallback (`swift run` / `swift test` build into `<repo>/.build/...`).
+        // A packaged `.app` bundle never runs a CLI relative to the workspace or current directory.
+        if Bundle.main.bundleURL.pathExtension != "app",
+           let components = directory?.pathComponents,
+           let buildIndex = components.lastIndex(of: ".build"),
+           buildIndex > 0 {
+            let repoRoot = URL(fileURLWithPath: NSString.path(withComponents: Array(components[..<buildIndex])))
+            let devCLI = repoRoot.appending(path: "target/debug/torwaechter")
+            if FileManager.default.isExecutableFile(atPath: devCLI.path) {
+                return devCLI
+            }
             return URL(filePath: FileManager.default.currentDirectoryPath).appending(path: "target/debug/torwaechter")
         }
+        #endif
         return (directory ?? Bundle.main.bundleURL).appendingPathComponent("torwaechter-cli")
     }
     static var directory: URL {
@@ -1025,6 +1043,14 @@ enum Engine {
     }
     static func read(_ args: [String]) throws -> Data {
         let p = command(args)
+        let cliPath = p.executableURL?.path ?? executable.path
+        guard FileManager.default.isExecutableFile(atPath: cliPath) else {
+            throw NSError(
+                domain: "Torwaechter",
+                code: 127,
+                userInfo: [NSLocalizedDescriptionKey: "Recorder CLI not found at \(cliPath)"]
+            )
+        }
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
@@ -1252,6 +1278,12 @@ enum AppearanceMode: String, CaseIterable, Sendable {
 
             let args = buildRecordArguments(certURL: certURL)
             let p = Engine.command(args)
+            let cliPath = p.executableURL?.path ?? Engine.executable.path
+            guard FileManager.default.isExecutableFile(atPath: cliPath) else {
+                clearPublicRoot()
+                self.error = "Recorder CLI not found at \(cliPath)"
+                return
+            }
             let pipe = Pipe()
             p.standardOutput = pipe
             p.standardError = pipe
@@ -1282,6 +1314,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
             child = p
             startDirectSocketWatcher()
         } catch {
+            clearPublicRoot()
             self.error = error.localizedDescription
         }
     }
@@ -1316,9 +1349,9 @@ enum AppearanceMode: String, CaseIterable, Sendable {
         let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty else { return }
         let lineData = Data(line.utf8)
-        if let snapshot = InFlightSnapshot.decodeLine(lineData) {
-            inflight = snapshot.active > 0 ? snapshot : nil
-            if let lost = InFlightSnapshot.decodeLost(lineData) { lostRecords = lost }
+        if let update = InFlightSnapshot.decodeProgress(lineData) {
+            inflight = update.snapshot.active > 0 ? update.snapshot : nil
+            if let lost = update.lost { lostRecords = lost }
             return
         }
         if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
@@ -1399,7 +1432,9 @@ enum AppearanceMode: String, CaseIterable, Sendable {
         guard let selectedApp, !selectedApp.isEmpty, selectedApp != "Unattributed" else {
             return trimmed
         }
-        let escaped = selectedApp.replacingOccurrences(of: "\"", with: "\\\"")
+        let escaped = selectedApp
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
         let appClause = "app == \"\(escaped)\""
         if trimmed.isEmpty { return appClause }
         if trimmed.localizedCaseInsensitiveContains("app ==") { return trimmed }

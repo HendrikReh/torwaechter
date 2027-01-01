@@ -51,8 +51,10 @@ fn passphrase(path: &Path) -> Result<Zeroizing<String>> {
 
 /// Recorded traffic is sensitive local data. A database that already exists (or was
 /// copied in) keeps its previous mode, so restrict it and its sidecars to the owner.
+/// Opens with `O_NOFOLLOW` and calls `fchmod` on the opened file descriptor to avoid
+/// symlink TOCTOU races, preserving read-only owner permissions (e.g. 0444 -> 0400).
 fn restrict_permissions(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut candidates = vec![path.to_path_buf()];
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_owned();
@@ -60,11 +62,34 @@ fn restrict_permissions(path: &Path) -> Result<()> {
         candidates.push(sidecar.into());
     }
     for candidate in candidates {
-        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
-            continue;
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&candidate)
+        {
+            Ok(file) => file,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    || err.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err.into()),
         };
-        if meta.file_type().is_file() && meta.permissions().mode() & 0o077 != 0 {
-            std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600))?;
+        let meta = file.metadata()?;
+        let mode = meta.permissions().mode();
+        if meta.file_type().is_file() && mode & 0o7177 != 0 {
+            let restricted = mode & 0o600;
+            if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(restricted)) {
+                if err.kind() == std::io::ErrorKind::ReadOnlyFilesystem {
+                    eprintln!(
+                        "warning: could not tighten permissions on {}: {err}",
+                        candidate.display()
+                    );
+                } else {
+                    return Err(err.into());
+                }
+            }
         }
     }
     Ok(())
@@ -125,6 +150,7 @@ impl Store {
              END;
              INSERT INTO event_search(event_search) VALUES('rebuild'); COMMIT;")?;
         }
+        restrict_permissions(path)?;
         Ok(Self(db))
     }
     pub fn add(&self, r: &Exchange) -> Result<()> {
@@ -293,7 +319,7 @@ mod tests {
 
     #[test]
     fn existing_database_permissions_are_restricted() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("loose.db");
         drop(Store::keyed(&path, "ephemeral testing passphrase", true)?);
@@ -301,10 +327,34 @@ mod tests {
         let wal = dir.path().join("loose.db-wal");
         std::fs::write(&wal, b"")?;
         std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o644))?;
-        restrict_permissions(&path)?;
-        for p in [&path, &wal] {
-            assert_eq!(std::fs::metadata(p)?.permissions().mode() & 0o777, 0o600);
-        }
+
+        // Reopening through Store::keyed tightens existing DB and sidecar permissions.
+        drop(Store::keyed(&path, "ephemeral testing passphrase", false)?);
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::metadata(&wal)?.permissions().mode() & 0o777, 0o600);
+
+        // Read-only files preserve owner read-only mode (0444 -> 0400) and symlinks are skipped.
+        let ro_path = dir.path().join("readonly.db");
+        std::fs::write(&ro_path, b"")?;
+        std::fs::set_permissions(&ro_path, std::fs::Permissions::from_mode(0o444))?;
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, b"keep")?;
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644))?;
+        let journal = dir.path().join("readonly.db-journal");
+        symlink(&outside, &journal)?;
+
+        restrict_permissions(&ro_path)?;
+        assert_eq!(
+            std::fs::metadata(&ro_path)?.permissions().mode() & 0o777,
+            0o400
+        );
+        assert_eq!(
+            std::fs::metadata(&outside)?.permissions().mode() & 0o777,
+            0o644
+        );
         Ok(())
     }
 

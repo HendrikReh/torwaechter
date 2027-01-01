@@ -750,6 +750,34 @@ enum SyntheticFixtures {
     #expect(!injected.contains("touch"))
     let zero = ScopedLauncher.launchCommand(port: "0", certPath: nil, certMode: .ca, preset: .claudeCode)
     #expect(zero.contains("127.0.0.1:8877"))
+    let overflow = ScopedLauncher.launchCommand(port: "65536", certPath: nil, certMode: .ca, preset: .claudeCode)
+    #expect(overflow.contains("127.0.0.1:8877"))
+    let empty = ScopedLauncher.launchCommand(port: "", certPath: nil, certMode: .ca, preset: .claudeCode)
+    #expect(empty.contains("127.0.0.1:8877"))
+    let leadingZero = ScopedLauncher.launchCommand(port: "08877", certPath: nil, certMode: .ca, preset: .claudeCode)
+    #expect(leadingZero.contains("127.0.0.1:8877 "))
+    #expect(!leadingZero.contains(":08877"))
+    let maxPort = ScopedLauncher.launchCommand(port: "65535", certPath: nil, certMode: .leaf, preset: .claudeDesktop)
+    #expect(maxPort.contains("--proxy-server=http://127.0.0.1:65535"))
     let custom = ScopedLauncher.launchCommand(port: " 9000 ", certPath: nil, certMode: .ca, preset: .claudeCode)
     #expect(custom.contains("127.0.0.1:9000"))
+}
+
+@MainActor @Test func liveProgressDecodesLostCountAndUpdatesModel() throws {
+    let line = #"{"inflight":{"active":0,"outbound_bytes":0,"inbound_bytes":0,"hosts":[]},"lost":3}"#
+    let update = try #require(InFlightSnapshot.decodeProgress(Data(line.utf8)))
+    #expect(update.snapshot.active == 0)
+    #expect(update.lost == 3)
+
+    let model = Recorder()
+    model.handleProcessLine(line)
+    #expect(model.inflight == nil)
+    #expect(model.lostRecords == 3)
+}
+
+@MainActor @Test func combinedListFilterEscapesBackslashesAndQuotes() {
+    let model = Recorder()
+    model.selectedApp = #"A\B "C""#
+    model.filter = "method == GET"
+    #expect(model.combinedListFilter() == #"app == "A\\B \"C\"" and method == GET"#)
 }

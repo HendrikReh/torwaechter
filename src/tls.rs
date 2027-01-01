@@ -16,6 +16,7 @@ use tokio_rustls::{
     TlsAcceptor,
     rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
 };
+use zeroize::Zeroizing;
 
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
@@ -154,7 +155,7 @@ pub fn scoped(names: &[String], export: Export<'_>) -> Result<TlsAcceptor> {
     leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     leaf.not_before = now - Duration::minutes(5);
     leaf.not_after = now + Duration::hours(24);
-    let leaf_key = KeyPair::generate()?;
+    let leaf_key = Zeroizing::new(KeyPair::generate()?);
     let (cert, path, pem) = match export {
         Export::Root(path) => {
             let mut root = CertificateParams::default();
@@ -167,18 +168,20 @@ pub fn scoped(names: &[String], export: Export<'_>) -> Result<TlsAcceptor> {
             ];
             root.not_before = leaf.not_before;
             root.not_after = leaf.not_after;
-            let key = KeyPair::generate()?;
-            let public = root.self_signed(&key)?;
+            let key = Zeroizing::new(KeyPair::generate()?);
+            let public = root.self_signed(&*key)?;
             leaf.use_authority_key_identifier_extension = true;
-            let cert = leaf.signed_by(&leaf_key, &Issuer::new(root, key))?;
+            let cert = leaf.signed_by(&*leaf_key, &Issuer::new(root, &*key))?;
             (cert, path, public.pem())
         }
         Export::Leaf(path) => {
-            let cert = leaf.self_signed(&leaf_key)?;
+            let cert = leaf.self_signed(&*leaf_key)?;
             let pem = cert.pem();
             (cert, path, pem)
         }
     };
+    // Both rcgen KeyPairs zeroize on drop via Zeroizing; rustls's aws-lc-rs provider
+    // wraps the passed PrivateKeyDer in Zeroizing when loading the private key.
     let mut config = ServerConfig::builder_with_provider(Arc::new(
         tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
     ))

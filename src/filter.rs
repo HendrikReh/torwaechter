@@ -24,25 +24,97 @@ fn host_only(raw: &str) -> &str {
     }
 }
 
+fn split_token(input: &str) -> (&str, &str) {
+    match input.find(char::is_whitespace) {
+        Some(idx) => (&input[..idx], &input[idx..]),
+        None => (input, ""),
+    }
+}
+
+/// Finds the byte range of the first unquoted `and` delimiter surrounded by ASCII whitespace.
+fn find_and_separator(input: &str) -> Option<(usize, usize)> {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            let ws_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if input[i..].starts_with("and") {
+                let after_and = i + 3;
+                if after_and < bytes.len() && bytes[after_and].is_ascii_whitespace() {
+                    return Some((ws_start, after_and));
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn parse_quoted_value(input: &str) -> Result<(String, &str)> {
+    let mut chars = input[1..].char_indices();
+    let mut out = String::new();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                Some((_, '"')) => out.push('"'),
+                Some((_, '\\')) => out.push('\\'),
+                Some((_, other)) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => bail!("unterminated quoted filter value"),
+            },
+            '"' => {
+                let rest = &input[1 + idx + 1..];
+                ensure!(
+                    rest.is_empty() || rest.starts_with(char::is_whitespace),
+                    "unexpected characters after quoted filter value"
+                );
+                return Ok((out, rest));
+            }
+            other => out.push(other),
+        }
+    }
+    bail!("unterminated quoted filter value")
+}
+
 impl Filter {
     pub fn parse(query: &str) -> Result<Self> {
         let mut clauses = Vec::new();
-        for part in query
-            .split(" and ")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let mut words = part.splitn(3, ' ');
-            let field = words.next().unwrap();
-            let op = words.next().unwrap_or("");
-            let raw = words.next().unwrap_or("");
-            // A fully quoted value may escape embedded quotes as \".
-            let unescaped;
-            let value = if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-                unescaped = raw[1..raw.len() - 1].replace("\\\"", "\"");
-                unescaped.as_str()
+        let mut rest = query.trim();
+        while !rest.is_empty() {
+            let (field, after_field) = split_token(rest);
+            let after_field = after_field.trim_start();
+            let (op, after_op) = split_token(after_field);
+            let after_op = after_op.trim_start();
+            let value = if after_op.starts_with('"') {
+                let (parsed, trailing) = parse_quoted_value(after_op)?;
+                let trailing = trailing.trim_start();
+                if trailing.is_empty() {
+                    rest = "";
+                } else {
+                    let Some(after_and) = trailing.strip_prefix("and") else {
+                        bail!("expected 'and' between filter clauses");
+                    };
+                    ensure!(
+                        after_and.starts_with(char::is_whitespace),
+                        "expected 'and' between filter clauses"
+                    );
+                    rest = after_and.trim_start();
+                }
+                parsed
+            } else if let Some((sep_start, sep_end)) = find_and_separator(after_op) {
+                let raw = after_op[..sep_start].trim_end();
+                rest = after_op[sep_end..].trim_start();
+                raw.to_owned()
             } else {
-                raw.trim_matches('"')
+                let raw = after_op.trim_end();
+                rest = "";
+                raw.to_owned()
             };
             let number = match field {
                 "response.status" | "duration" | "response.size" | "request.size" => {
@@ -171,7 +243,7 @@ fn quoted_values_unescape_embedded_quotes() {
             .matches(&quoted)
     );
     assert!(
-        Filter::parse(r#"app == "Claude Code""#)
+        Filter::parse(r#"app ==  "Claude Code""#)
             .unwrap()
             .matches(&Exchange {
                 client: Some(crate::policy::ClientInfo {
@@ -182,6 +254,36 @@ fn quoted_values_unescape_embedded_quotes() {
                 ..Default::default()
             })
     );
+    let with_and = Exchange {
+        method: "GET".into(),
+        client: Some(crate::policy::ClientInfo {
+            app: "Search and Rescue".into(),
+            process: "sar".into(),
+            pid: 3,
+        }),
+        ..Default::default()
+    };
+    assert!(
+        Filter::parse(r#"app == "Search and Rescue" and method == GET"#)
+            .unwrap()
+            .matches(&with_and)
+    );
+    let with_backslash = Exchange {
+        client: Some(crate::policy::ClientInfo {
+            app: r#"A\B "C""#.into(),
+            process: "ab".into(),
+            pid: 4,
+        }),
+        ..Default::default()
+    };
+    assert!(
+        Filter::parse(r#"app == "A\\B \"C\"""#)
+            .unwrap()
+            .matches(&with_backslash)
+    );
+    assert!(Filter::parse(r#"app == "unclosed"#).is_err());
+    assert!(Filter::parse(r#"app == "say \"hi\""#).is_err());
+    assert!(Filter::parse(r#"app == "ok" extra"#).is_err());
 }
 
 #[test]

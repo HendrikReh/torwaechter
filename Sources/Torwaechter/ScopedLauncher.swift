@@ -105,10 +105,18 @@ enum ScopedLauncher {
         customTarget: String = ""
     ) -> String {
         let cleanPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The port is interpolated unquoted into a shell command; accept only a valid TCP port.
-        let validPort = !cleanPort.isEmpty && cleanPort.allSatisfy { $0.isASCII && $0.isNumber }
-            && (UInt16(cleanPort) ?? 0) > 0
-        let proxyURL = "http://127.0.0.1:\(validPort ? cleanPort : "8877")"
+        // The port is interpolated unquoted into a shell command; accept only a valid TCP port
+        // and canonicalize with String(portNum) so leading zeros are normalized.
+        let validPort: String = {
+            guard !cleanPort.isEmpty,
+                  cleanPort.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let portNum = UInt16(cleanPort),
+                  portNum > 0 else {
+                return "8877"
+            }
+            return String(portNum)
+        }()
+        let proxyURL = "http://127.0.0.1:\(validPort)"
 
         var parts = [
             "HTTP_PROXY=\(proxyURL)",
@@ -117,14 +125,8 @@ enum ScopedLauncher {
 
         if let certPath, !certPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let quotedCert = shellQuote(certPath)
-            switch certMode {
-            case .ca:
-                parts.append("NODE_EXTRA_CA_CERTS=\(quotedCert)")
-                parts.append("SSL_CERT_FILE=\(quotedCert)")
-            case .leaf:
-                parts.append("NODE_EXTRA_CA_CERTS=\(quotedCert)")
-                parts.append("SSL_CERT_FILE=\(quotedCert)")
-            }
+            parts.append("NODE_EXTRA_CA_CERTS=\(quotedCert)")
+            parts.append("SSL_CERT_FILE=\(quotedCert)")
         }
 
         let target: String
@@ -148,32 +150,34 @@ enum ScopedLauncher {
     }
 
     /// Explicitly opens macOS Terminal.app with the scoped command ONLY when invoked by the user clicking the button.
-    @MainActor static func openScopedTerminal(command: String) -> String? {
-        let escaped = command
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let script = """
-        tell application "Terminal"
-            activate
-            do script "\(escaped)"
-        end tell
-        """
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-        let pipe = Pipe()
-        process.standardError = pipe
-        do {
-            try process.run()
-            process.waitUntilExit()
-            if process.terminationStatus != 0 {
-                let err = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                return err.isEmpty ? "Could not open Terminal.app." : err
+    static func openScopedTerminal(command: String) async -> String? {
+        await Task.detached(priority: .userInitiated) {
+            let script = """
+            on run argv
+                tell application "Terminal"
+                    activate
+                    do script (item 1 of argv)
+                end tell
+            end run
+            """
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", script, "--", command]
+            let pipe = Pipe()
+            process.standardError = pipe
+            do {
+                try process.run()
+                let errData = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    let err = String(decoding: errData, as: UTF8.self)
+                    return err.isEmpty ? "Could not open Terminal.app." : err
+                }
+                return nil
+            } catch {
+                return error.localizedDescription
             }
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        }.value
     }
 }
 
@@ -183,7 +187,6 @@ struct RecordSetupSheet: View {
     @ObservedObject var model: Recorder
     @Binding var isPresented: Bool
     @State private var copied = false
-    @State private var terminalError: String?
 
     private var previewCertPath: String? {
         let trimmedHosts = model.hosts.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -300,9 +303,6 @@ struct RecordSetupSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                    }
-                    if let terminalError {
-                        Text(terminalError).font(.caption).foregroundStyle(.red)
                     }
                 }
             }

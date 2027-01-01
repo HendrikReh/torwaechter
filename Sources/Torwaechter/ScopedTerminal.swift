@@ -304,8 +304,11 @@ struct ScopedTerminalView: View {
 
                 if !compact {
                     Button("External Terminal", systemImage: "arrow.up.forward.app") {
-                        if let err = ScopedLauncher.openScopedTerminal(command: model.scopedLaunchCommand) {
-                            terminal.launchError = err
+                        let command = model.scopedLaunchCommand
+                        Task {
+                            if let err = await ScopedLauncher.openScopedTerminal(command: command) {
+                                terminal.launchError = err
+                            }
                         }
                     }
                     .controlSize(.small)

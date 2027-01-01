@@ -6,14 +6,23 @@ on:
     branches: [master]
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: plutil -lint Packaging/*.plist Packaging/*.entitlements
       - run: cargo build --locked && python3 tests/record.py
       - run: swift test
       - run: python3 tests/reports.py

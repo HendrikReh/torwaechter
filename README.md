@@ -98,7 +98,7 @@ For portable full-fidelity local records, use `--format archive` with a separate
 
 ## Local release checks
 
-The primary target is the Apple Silicon development Mac. Use `scripts/verify-local.sh` for the release suite. The workflow on GitHub is manual only. Use `scripts/package-local.sh` to build an ad hoc signed app and ZIP in a fresh directory under `target/dist`. The app uses its bundled CLI. No installer or admin rights are needed for explicit proxy mode. The local package omits the Network Extension.
+The primary target is the Apple Silicon development Mac. Use `scripts/verify-local.sh` for the release suite. The workflow on GitHub runs on pull requests, pushes to master and manual dispatch. Use `scripts/package-local.sh` to build an ad hoc signed app and ZIP in a fresh directory under `target/dist`. The app uses its bundled CLI. No installer or admin rights are needed for explicit proxy mode. The local package omits the Network Extension.
 
 Run `python3 scripts/bench.py target/release/torwaechter` for loopback measurements. Run `cargo test --release --locked million_records -- --ignored --nocapture` for the larger temporary search dataset. Set MACOSX_DEPLOYMENT_TARGET to 15.0 and CARGO_TARGET_DIR to the checkout's target directory when invoking Cargo directly.
 
