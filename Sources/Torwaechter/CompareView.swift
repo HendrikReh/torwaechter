@@ -83,6 +83,8 @@ struct CompareSummary: Sendable, Equatable {
 
 struct CompareView: View {
     @ObservedObject var model: Recorder
+    var onStartRecording: (() -> Void)? = nil
+
     @State private var sessionA: String
     @State private var sessionB: String
     @State private var routes: [CompareRouteRow]
@@ -91,7 +93,9 @@ struct CompareView: View {
     @State private var busy = false
     @State private var compareError = ""
     @State private var routeFilter = ""
-    @State private var expandedRouteID: String?
+    @State private var expandedRoutes: Set<String>
+
+    private let hasPreloadedData: Bool
 
     init(
         model: Recorder,
@@ -99,18 +103,30 @@ struct CompareView: View {
         initialSessionB: String = "",
         initialStatsA: StatsReport = .empty,
         initialStatsB: StatsReport = .empty,
-        initialRoutes: [CompareRouteRow] = []
+        initialRoutes: [CompareRouteRow] = [],
+        onStartRecording: (() -> Void)? = nil
     ) {
         self.model = model
+        self.onStartRecording = onStartRecording
         self._sessionA = State(initialValue: initialSessionA)
         self._sessionB = State(initialValue: initialSessionB)
         self._statsA = State(initialValue: initialStatsA)
         self._statsB = State(initialValue: initialStatsB)
         self._routes = State(initialValue: initialRoutes)
+        self._expandedRoutes = State(initialValue: Set(initialRoutes.filter { $0.totalFields <= 20 }.map(\.id)))
+        self.hasPreloadedData = !initialRoutes.isEmpty || initialStatsA.records > 0 || initialStatsB.records > 0
     }
 
     private var summary: CompareSummary {
         CompareSummary.build(statsA: statsA, statsB: statsB, routes: routes)
+    }
+
+    private var isSameSessionSelected: Bool {
+        !sessionA.isEmpty && sessionA == sessionB
+    }
+
+    private var canCompare: Bool {
+        !busy && !sessionA.isEmpty && !sessionB.isEmpty && sessionA != sessionB
     }
 
     private var filteredRoutes: [CompareRouteRow] {
@@ -150,236 +166,350 @@ struct CompareView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                // Session Picker Bar
+        VStack(spacing: 0) {
+            // Pinned Session A ↔ Session B Picker Bar
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     Picker("Session A", selection: $sessionA) {
                         Text("Select Session A").tag("")
                         ForEach(model.sessions, id: \.self) { Text($0).tag($0) }
                     }
                     .frame(maxWidth: 230)
+                    .help("Baseline session (before)")
 
-                    Image(systemName: "arrow.right")
-                        .foregroundStyle(.secondary)
+                    Button {
+                        swap(&sessionA, &sessionB)
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(sessionA.isEmpty && sessionB.isEmpty)
+                    .help("Swap Session A and Session B")
 
                     Picker("Session B", selection: $sessionB) {
                         Text("Select Session B").tag("")
                         ForEach(model.sessions, id: \.self) { Text($0).tag($0) }
                     }
                     .frame(maxWidth: 230)
+                    .help("Comparison session (after)")
 
                     Button("Compare", systemImage: "arrow.left.arrow.right") {
                         runCompare()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy || sessionA.isEmpty || sessionB.isEmpty)
+                    .disabled(!canCompare)
 
                     if busy {
                         ProgressView().controlSize(.small)
                     }
                     Spacer()
                 }
-                .padding(10)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-                )
 
-                if !compareError.isEmpty {
-                    Text(compareError)
+                if isSameSessionSelected {
+                    Label("Select two different sessions to compare changes.", systemImage: "info.circle")
                         .font(.caption)
-                        .foregroundStyle(.red)
-                }
-
-                if routes.isEmpty && statsA.records == 0 && statsB.records == 0 {
-                    ContentUnavailableView(
-                        "Compare Two Sessions",
-                        systemImage: "arrow.left.arrow.right",
-                        description: Text("Choose Session A and Session B to compare directional traffic deltas, newly contacted hosts, and per-route field stability.")
-                    )
-                    .padding(.vertical, 32)
-                } else {
-                    // Top Delta Summary Cards
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                        DeltaMetricCard(
-                            title: "Outgoing Δ",
-                            value: ByteFormatter.signedDelta(summary.outboundDelta),
-                            subtitle: "\(ByteFormatter.format(summary.outboundA)) → \(ByteFormatter.format(summary.outboundB))",
-                            tint: summary.outboundDelta > 0 ? .orange : .green
-                        )
-                        DeltaMetricCard(
-                            title: "Incoming Δ",
-                            value: ByteFormatter.signedDelta(summary.inboundDelta),
-                            subtitle: "\(ByteFormatter.format(summary.inboundA)) → \(ByteFormatter.format(summary.inboundB))",
-                            tint: .blue
-                        )
-                        DeltaMetricCard(
-                            title: "Newly Contacted Hosts",
-                            value: "\(summary.newlyContactedHosts.count)",
-                            subtitle: summary.newlyContactedHosts.isEmpty
-                                ? "No new hosts in Session B"
-                                : summary.newlyContactedHosts.prefix(2).joined(separator: ", "),
-                            tint: summary.newlyContactedHosts.isEmpty ? .green : .purple
-                        )
-                        DeltaMetricCard(
-                            title: "Findings Δ",
-                            value: (summary.findingsDelta > 0 ? "+" : "") + "\(summary.findingsDelta)",
-                            subtitle: "\(summary.findingsA) → \(summary.findingsB) matches",
-                            tint: summary.findingsDelta > 0 ? .orange : .green
-                        )
-                    }
-
-                    // Newly Contacted Hosts Banner
-                    if !summary.newlyContactedHosts.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Newly Appearing Hosts in Session B", systemImage: "sparkles")
-                                .font(.caption.bold())
-                                .foregroundStyle(.purple)
-                            FlowChipLayout(spacing: 6) {
-                                ForEach(summary.newlyContactedHosts, id: \.self) { host in
-                                    Text(host)
-                                        .font(.caption.bold().monospaced())
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(Color.purple.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(.purple)
-                                }
-                            }
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(Color.purple.opacity(0.10))
-                                .allowsHitTesting(false)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(Color.purple.opacity(0.4), lineWidth: 0.75)
-                        )
-                    }
-
-                    // Side-by-Side Host Delta Chart
-                    if !summary.hostDeltas.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Host Traffic Delta (Session A vs Session B)")
-                                .font(.headline)
-                            Chart(chartPoints) { pt in
-                                BarMark(
-                                    x: .value("Bytes", pt.bytes),
-                                    y: .value("Host", pt.host)
-                                )
-                                .position(by: .value("Slot", pt.slot))
-                                .foregroundStyle(by: .value("Session", pt.sessionLabel))
-                                .cornerRadius(3)
-                            }
-                            .chartForegroundStyleScale([
-                                "Session A": Color.secondary.opacity(0.65),
-                                "Session B": Color.blue,
-                                "Session B (New Host)": Color.purple
-                            ])
-                            .chartXAxis {
-                                AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                                    AxisGridLine()
-                                    AxisValueLabel {
-                                        if let bytes = value.as(Int.self) {
-                                            Text(ByteFormatter.format(bytes))
-                                                .font(.caption2.monospacedDigit())
-                                        }
-                                    }
-                                }
-                            }
-                            .chartYAxis {
-                                AxisMarks(preset: .aligned, position: .leading) { value in
-                                    AxisValueLabel {
-                                        if let host = value.as(String.self) {
-                                            Text(host)
-                                                .font(.caption.monospaced())
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                }
-                            }
-                            .chartLegend(position: .bottom, alignment: .leading)
-                            .frame(height: CGFloat(max(160, summary.hostDeltas.count * 38 + 40)))
-                        }
-                        .padding(12)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-                        )
-                    }
-
-                    // Route-Grouped Field Stability Table
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Route-Grouped Field Stability")
-                                    .font(.headline)
-                                Text("Stable fields stay constant across sessions (potential persistent identifiers); changed values vary across runs.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            TextField("Search routes or fields", text: $routeFilter)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 210)
-                        }
-
-                        // Color Legend
-                        HStack(spacing: 8) {
-                            StabilityLegendChip(label: "stable", color: .orange)
-                            StabilityLegendChip(label: "changed", color: .green)
-                            StabilityLegendChip(label: "added", color: .blue)
-                            StabilityLegendChip(label: "removed", color: .red)
-                            StabilityLegendChip(label: "withheld", color: .secondary)
-                        }
-
-                        if filteredRoutes.isEmpty {
-                            Text("No routes match the current search.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 8)
-                        } else {
-                            VStack(spacing: 8) {
-                                ForEach(filteredRoutes) { row in
-                                    RouteStabilityCard(
-                                        row: row,
-                                        isExpanded: expandedRouteID == row.id || (expandedRouteID == nil && row.totalFields <= 20),
-                                        onToggle: {
-                                            expandedRouteID = (expandedRouteID == row.id) ? nil : row.id
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    .padding(12)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-                    )
+                        .foregroundStyle(.orange)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 10)
+            .background(.bar)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !compareError.isEmpty {
+                        Text(compareError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+
+                    if routes.isEmpty && statsA.records == 0 && statsB.records == 0 {
+                        if model.sessions.count < 2 && !hasPreloadedData {
+                            ContentUnavailableView {
+                                Label("Need 2 Sessions to Compare", systemImage: "arrow.left.arrow.right")
+                            } description: {
+                                let count = model.sessions.count
+                                Text("You have \(count) recorded session\(count == 1 ? "" : "s"). Record at least two sessions to compare directional traffic deltas, newly contacted hosts, and per-route field stability.")
+                            } actions: {
+                                if let onStartRecording {
+                                    Button("Record New Session…", action: onStartRecording)
+                                        .buttonStyle(.borderedProminent)
+                                }
+                            }
+                            .padding(.vertical, 32)
+                        } else {
+                            ContentUnavailableView {
+                                Label("Compare Two Sessions", systemImage: "arrow.left.arrow.right")
+                            } description: {
+                                Text("Choose Session A and Session B to compare directional traffic deltas, newly contacted hosts, and per-route field stability.")
+                            } actions: {
+                                Button("Compare Selected Sessions", systemImage: "arrow.left.arrow.right") {
+                                    runCompare()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(!canCompare)
+                            }
+                            .padding(.vertical, 32)
+                        }
+                    } else {
+                        // Top Delta Summary Cards
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
+                            DeltaMetricCard(
+                                title: "Outgoing Δ",
+                                systemImage: "arrow.up.right",
+                                value: ByteFormatter.signedDelta(summary.outboundDelta),
+                                subtitle: "\(ByteFormatter.format(summary.outboundA)) → \(ByteFormatter.format(summary.outboundB))",
+                                tint: summary.outboundDelta > 0 ? .orange : .green
+                            )
+                            .help("Change in outgoing bytes from Session A to Session B (B − A).")
+
+                            DeltaMetricCard(
+                                title: "Incoming Δ",
+                                systemImage: "arrow.down.left",
+                                value: ByteFormatter.signedDelta(summary.inboundDelta),
+                                subtitle: "\(ByteFormatter.format(summary.inboundA)) → \(ByteFormatter.format(summary.inboundB))",
+                                tint: .blue
+                            )
+                            .help("Change in incoming bytes from Session A to Session B (B − A).")
+
+                            DeltaMetricCard(
+                                title: "Newly Contacted Hosts",
+                                systemImage: "sparkles",
+                                value: "\(summary.newlyContactedHosts.count)",
+                                subtitle: summary.newlyContactedHosts.isEmpty
+                                    ? "No new hosts in Session B"
+                                    : summary.newlyContactedHosts.prefix(2).joined(separator: ", "),
+                                tint: summary.newlyContactedHosts.isEmpty ? .green : .purple
+                            )
+                            .help("Hosts seen in Session B that were never contacted during Session A.")
+
+                            DeltaMetricCard(
+                                title: "Findings Δ",
+                                systemImage: "exclamationmark.shield.fill",
+                                value: (summary.findingsDelta > 0 ? "+" : "") + "\(summary.findingsDelta)",
+                                subtitle: "\(summary.findingsA) → \(summary.findingsB) matches",
+                                tint: summary.findingsDelta > 0 ? .orange : .green
+                            )
+                            .help("Change in privacy rule matches from Session A to Session B.")
+                        }
+
+                        // Newly Contacted Hosts Banner
+                        if !summary.newlyContactedHosts.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Newly Appearing Hosts in Session B", systemImage: "sparkles")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.purple)
+                                FlowChipLayout(spacing: 6) {
+                                    ForEach(summary.newlyContactedHosts, id: \.self) { host in
+                                        let isActive = routeFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            .caseInsensitiveCompare(host) == .orderedSame
+                                        Button {
+                                            routeFilter = isActive ? "" : host
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Text(host)
+                                                    .font(.caption.bold().monospaced())
+                                                if isActive {
+                                                    Image(systemName: "xmark.circle.fill")
+                                                        .font(.caption2)
+                                                }
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                Color.purple.opacity(isActive ? 0.3 : 0.18),
+                                                in: Capsule()
+                                            )
+                                            .foregroundStyle(.purple)
+                                            .overlay(
+                                                Capsule()
+                                                    .strokeBorder(isActive ? Color.purple.opacity(0.75) : Color.clear, lineWidth: 1)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("New in Session B. Click to filter routes below to \(host).")
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .torwaechterCard(tint: .purple, padding: 12)
+                        }
+
+                        // Side-by-Side Host Delta Chart
+                        if !summary.hostDeltas.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Host Traffic Delta (Session A vs Session B)")
+                                    .font(.headline)
+                                Chart(chartPoints) { pt in
+                                    BarMark(
+                                        x: .value("Bytes", pt.bytes),
+                                        y: .value("Host", pt.host)
+                                    )
+                                    .position(by: .value("Slot", pt.slot))
+                                    .foregroundStyle(by: .value("Session", pt.sessionLabel))
+                                    .cornerRadius(3)
+                                }
+                                .chartForegroundStyleScale([
+                                    "Session A": Color.secondary.opacity(0.65),
+                                    "Session B": Color.blue,
+                                    "Session B (New Host)": Color.purple
+                                ])
+                                .chartXAxis {
+                                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                                        AxisGridLine()
+                                        AxisValueLabel {
+                                            if let bytes = value.as(Int.self) {
+                                                Text(ByteFormatter.format(bytes))
+                                                    .font(.caption2.monospacedDigit())
+                                            }
+                                        }
+                                    }
+                                }
+                                .chartYAxis {
+                                    AxisMarks(preset: .aligned, position: .leading) { value in
+                                        AxisValueLabel(centered: true) {
+                                            if let host = value.as(String.self) {
+                                                Text(host)
+                                                    .font(.caption.monospaced())
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                    }
+                                }
+                                .chartLegend(position: .bottom, alignment: .leading)
+                                .frame(height: CGFloat(max(160, summary.hostDeltas.count * 38 + 40)))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .torwaechterCard()
+                        }
+
+                        // Route-Grouped Field Stability Table
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("Route-Grouped Field Stability")
+                                            .font(.headline)
+                                        HelpPopoverButton(
+                                            title: "Why 'Stable' Is Orange",
+                                            message: "Compares fields sent to the same endpoint across Session A and Session B. Stable (orange) fields kept the exact same value across sessions—a common sign of persistent device, account, or tracking IDs. Changed (green) values varied between runs. Added (blue) appeared only in Session B; Removed (red) appeared only in Session A; Withheld (gray) were omitted by your capture profile."
+                                        )
+                                    }
+                                    Text("Stable fields stay constant across sessions (potential persistent identifiers); changed values vary across runs.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                HStack(spacing: 6) {
+                                    TextField("Search routes or fields", text: $routeFilter)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 210)
+                                    if !routeFilter.isEmpty {
+                                        Button {
+                                            routeFilter = ""
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Clear search")
+                                    }
+                                }
+                            }
+
+                            // Color Legend
+                            HStack(spacing: 8) {
+                                StabilityLegendChip(
+                                    label: "stable",
+                                    color: .orange,
+                                    helpText: "Same value in both sessions (possible persistent ID)."
+                                )
+                                StabilityLegendChip(
+                                    label: "changed",
+                                    color: .green,
+                                    helpText: "Value differed between sessions."
+                                )
+                                StabilityLegendChip(
+                                    label: "added",
+                                    color: .blue,
+                                    helpText: "Only present in Session B."
+                                )
+                                StabilityLegendChip(
+                                    label: "removed",
+                                    color: .red,
+                                    helpText: "Only present in Session A."
+                                )
+                                StabilityLegendChip(
+                                    label: "withheld",
+                                    color: .secondary,
+                                    helpText: "Value omitted by capture profile; stability not compared."
+                                )
+                            }
+
+                            if filteredRoutes.isEmpty {
+                                HStack(spacing: 10) {
+                                    Text("No routes match the current search.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if !routeFilter.isEmpty {
+                                        Button("Clear Search") {
+                                            routeFilter = ""
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .padding(.vertical, 8)
+                            } else {
+                                VStack(spacing: 8) {
+                                    ForEach(filteredRoutes) { row in
+                                        RouteStabilityCard(
+                                            row: row,
+                                            isExpanded: expandedRoutes.contains(row.id),
+                                            onToggle: {
+                                                if expandedRoutes.contains(row.id) {
+                                                    expandedRoutes.remove(row.id)
+                                                } else {
+                                                    expandedRoutes.insert(row.id)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .torwaechterCard()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(Color(nsColor: .windowBackgroundColor))
         }
-        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
-            if sessionA.isEmpty { sessionA = model.sessions.first ?? "" }
-            if sessionB.isEmpty { sessionB = model.sessions.dropFirst().first ?? model.sessions.first ?? "" }
+            syncDefaultSessions()
+        }
+        .onChange(of: model.sessions) { _, _ in
+            syncDefaultSessions()
+        }
+    }
+
+    private func syncDefaultSessions() {
+        if sessionA.isEmpty {
+            sessionA = model.sessions.first ?? ""
+        }
+        if sessionB.isEmpty && model.sessions.count >= 2 {
+            sessionB = model.sessions.first(where: { $0 != sessionA }) ?? ""
         }
     }
 
     private func runCompare() {
         let a = sessionA
         let b = sessionB
-        guard !a.isEmpty, !b.isEmpty else { return }
+        guard !a.isEmpty, !b.isEmpty, a != b else { return }
         busy = true
         compareError = ""
         let allRows = model.rows
@@ -397,6 +527,7 @@ struct CompareView: View {
                     return (routes, reportA, reportB)
                 }.value
                 routes = decodedRoutes
+                expandedRoutes = Set(decodedRoutes.filter { $0.totalFields <= 20 }.map(\.id))
                 statsA = loadedA
                 statsB = loadedB
             } catch {
@@ -410,15 +541,24 @@ struct CompareView: View {
 
 private struct DeltaMetricCard: View {
     let title: String
+    let systemImage: String
     let value: String
     let subtitle: String
     let tint: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 20, height: 20)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             Text(value)
                 .font(.title2.bold().monospacedDigit())
                 .foregroundStyle(tint)
@@ -429,19 +569,15 @@ private struct DeltaMetricCard: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-        )
+        .torwaechterCard(padding: 12)
     }
 }
 
 private struct StabilityLegendChip: View {
     let label: String
     let color: Color
+    let helpText: String
 
     var body: some View {
         HStack(spacing: 4) {
@@ -452,6 +588,7 @@ private struct StabilityLegendChip: View {
         .padding(.vertical, 3)
         .background(color.opacity(0.14), in: Capsule())
         .foregroundStyle(color)
+        .help(helpText)
     }
 }
 
@@ -461,15 +598,11 @@ private struct RouteStabilityCard: View {
     let onToggle: () -> Void
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
             Button(action: onToggle) {
                 HStack(spacing: 8) {
-                    Text(row.method)
-                        .font(.caption2.bold().monospaced())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                        .foregroundStyle(Color.accentColor)
+                    HTTPMethodBadge(method: row.method)
                     Text(row.hostAndPath)
                         .font(.caption.bold().monospaced())
                         .lineLimit(1)
@@ -478,13 +611,16 @@ private struct RouteStabilityCard: View {
                     Text("\(row.requestsA) → \(row.requestsB) req")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .help("Session A → Session B request count")
                     Text("\(ByteFormatter.format(row.bytesA)) → \(ByteFormatter.format(row.bytesB))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .help("Session A → Session B total bytes")
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -516,10 +652,9 @@ private struct RouteStabilityCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.65), in: shape)
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.separator.opacity(0.5), lineWidth: 0.75)
+            shape.strokeBorder(.separator.opacity(0.5), lineWidth: 0.75)
         )
     }
 }
@@ -528,6 +663,23 @@ private struct FieldStabilityBadge: View {
     let field: String
     let kind: String
     let color: Color
+
+    private var helpText: String {
+        switch kind {
+        case "stable":
+            "\(field): identical value in Session A and Session B (possible persistent ID)."
+        case "changed":
+            "\(field): value differed between Session A and Session B."
+        case "added":
+            "\(field): only present in Session B."
+        case "removed":
+            "\(field): only present in Session A."
+        case "withheld":
+            "\(field): value omitted by capture profile; stability not compared."
+        default:
+            "\(field): \(kind)"
+        }
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -541,5 +693,6 @@ private struct FieldStabilityBadge: View {
         .padding(.vertical, 3)
         .background(color.opacity(0.16), in: Capsule())
         .foregroundStyle(color)
+        .help(helpText)
     }
 }

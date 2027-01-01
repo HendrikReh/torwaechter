@@ -23,9 +23,20 @@ private struct TimelineSegment: Identifiable {
 
 struct VisualizeView: View {
     @ObservedObject var model: Recorder
-    var onStartRecording: (() -> Void)?
+    var onStartRecording: (() -> Void)? = nil
+
+    init(model: Recorder, onStartRecording: (() -> Void)? = nil) {
+        self.model = model
+        self.onStartRecording = onStartRecording
+    }
 
     private var stats: StatsReport { model.effectiveStats }
+
+    private var hasActiveFilterOrScope: Bool {
+        !model.filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || model.selectedApp != nil
+            || model.session != nil
+    }
 
     private var topHosts: [HostStat] {
         Array(stats.hosts.prefix(12))
@@ -118,16 +129,63 @@ struct VisualizeView: View {
     }
 
     var body: some View {
-        if stats.records == 0 && model.inflight == nil && model.directSockets == nil {
-            ContentUnavailableView {
-                Label("No recorded traffic yet", systemImage: "chart.bar.xaxis")
-            } description: {
-                Text("Start a scoped recording session for Claude for Mac, Claude Code, or a custom app to visualize outgoing vs incoming data.")
-            } actions: {
-                if let onStartRecording {
-                    Button("Record Local Session…", action: onStartRecording)
-                        .buttonStyle(.borderedProminent)
+        if stats.records == 0 && model.inflight == nil {
+            if hasActiveFilterOrScope {
+                ContentUnavailableView {
+                    Label("No matching traffic", systemImage: "line.3.horizontal.decrease.circle")
+                } description: {
+                    Text("No recorded exchanges match your active filter or sidebar scope.")
+                } actions: {
+                    Button("Clear Filter & Scope") {
+                        model.filter = ""
+                        model.selectedApp = nil
+                        model.session = nil
+                        Task { await model.reload(force: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
+            } else if model.running {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        WaitingForTrafficCard(
+                            port: model.port,
+                            launchCommand: model.scopedLaunchCommand,
+                            onRunInTerminal: { model.runInScopedTerminal() }
+                        )
+
+                        if let direct = model.directSockets {
+                            DirectSocketBanner(summary: direct)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                }
+                .background(Color(nsColor: .windowBackgroundColor))
+            } else {
+                VStack(spacing: 18) {
+                    Spacer(minLength: 0)
+                    ContentUnavailableView {
+                        Label("No recorded traffic yet", systemImage: "chart.bar.xaxis")
+                    } description: {
+                        Text("Start a scoped recording session for Claude for Mac, Claude Code, or a custom app to visualize outgoing vs incoming data.")
+                    } actions: {
+                        if let onStartRecording {
+                            Button("Record Local Session…", action: onStartRecording)
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    WorkflowStepStrip(activeStep: 1)
+                        .frame(maxWidth: 560)
+                        .torwaechterCard(padding: 12)
+                    Spacer(minLength: 0)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
         } else {
             ScrollView {
@@ -136,7 +194,12 @@ struct VisualizeView: View {
                     KPIStripView(
                         stats: stats,
                         inflight: model.inflight,
-                        directSockets: model.directSockets
+                        directSockets: model.directSockets,
+                        onSelectFirstFinding: {
+                            if let match = model.visibleRows.first(where: { !$0.findings.isEmpty }) {
+                                model.selected = match.id
+                            }
+                        }
                     )
 
                     if let direct = model.directSockets {
@@ -146,10 +209,15 @@ struct VisualizeView: View {
                     // Directional Host Flow Chart Card
                     HostFlowCard(
                         hosts: topHosts,
+                        totalHostCount: stats.hosts.count,
                         segments: hostFlowSegments,
                         activeFilter: model.filter,
                         onSelectHost: { host in
                             model.applyHostFilter(host)
+                        },
+                        onClearHostFilter: {
+                            model.filter = ""
+                            Task { await model.reload(force: true) }
                         }
                     )
 
@@ -157,6 +225,7 @@ struct VisualizeView: View {
                     BidirectionalTimelineCard(
                         buckets: stats.timeline,
                         segments: timelineSegments,
+                        selectedTimestampMs: model.current?.time,
                         onSelectBucket: { bucket, preferFindings, preferErrors in
                             model.selectExchange(
                                 in: bucket,
@@ -166,10 +235,103 @@ struct VisualizeView: View {
                         }
                     )
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
             .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+}
+
+// MARK: - Guided Workflow Strip & Live Waiting Card
+
+private struct WorkflowStepStrip: View {
+    let activeStep: Int
+
+    var body: some View {
+        HStack(spacing: 12) {
+            stepItem(number: 1, title: "Start proxy", completed: activeStep > 1, active: activeStep == 1)
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            stepItem(number: 2, title: "Launch scoped app", completed: activeStep > 2, active: activeStep == 2)
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            stepItem(number: 3, title: "Inspect traffic & findings", completed: false, active: activeStep == 3)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func stepItem(number: Int, title: String, completed: Bool, active: Bool) -> some View {
+        HStack(spacing: 7) {
+            TorwaechterStepBadge(
+                number: number,
+                accent: completed ? .green : (active ? .accentColor : .secondary)
+            )
+            Text(title)
+                .font(.caption.weight(active ? .semibold : .medium))
+                .foregroundStyle(active || completed ? .primary : .secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+private struct WaitingForTrafficCard: View {
+    let port: String
+    let launchCommand: String
+    let onRunInTerminal: () -> Void
+
+    @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 9, height: 9)
+                Text("Listening on 127.0.0.1:\(port) — Waiting for traffic")
+                    .font(.headline)
+                    .monospacedDigit()
+                Spacer()
+            }
+
+            WorkflowStepStrip(activeStep: 2)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text("The local loopback proxy is active. Launch your target app with the scoped environment variables below to route its requests through Torwächter.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            Text(launchCommand)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            HStack(spacing: 10) {
+                Button("Run in Scoped Terminal", systemImage: "terminal", action: onRunInTerminal)
+                    .buttonStyle(.borderedProminent)
+                Button(copied ? "Copied!" : "Copy Launch Command", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                    ScopedLauncher.copyToPasteboard(launchCommand)
+                    copied = true
+                    resetTask?.cancel()
+                    resetTask = Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if !Task.isCancelled { copied = false }
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard()
+        .onDisappear {
+            resetTask?.cancel()
         }
     }
 }
@@ -180,44 +342,43 @@ private struct KPIStripView: View {
     let stats: StatsReport
     let inflight: InFlightSnapshot?
     let directSockets: DirectSocketSummary?
+    var onSelectFirstFinding: (() -> Void)? = nil
 
     private var inspectedFraction: Double {
-        let total = max(1, stats.inspectedTotalBytes + stats.tunnelTotalBytes)
+        let total = stats.inspectedTotalBytes + stats.tunnelTotalBytes
+        guard total > 0 else { return 0 }
         return Double(stats.inspectedTotalBytes) / Double(total)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                 KPICard(
                     title: "Outgoing",
-                    symbol: "↑",
+                    systemImage: "arrow.up.right",
                     value: ByteFormatter.format(stats.outboundBytes),
                     subtitle: "Inspected \(ByteFormatter.format(stats.inspectedOutboundBytes)) · Tunnel \(ByteFormatter.format(stats.tunnelOutboundBytes))",
                     accent: .orange
                 )
+                .help("Total bytes sent from your Mac to remote hosts in the current scope.")
+
                 KPICard(
                     title: "Incoming",
-                    symbol: "↓",
+                    systemImage: "arrow.down.left",
                     value: ByteFormatter.format(stats.inboundBytes),
                     subtitle: "Inspected \(ByteFormatter.format(stats.inspectedInboundBytes)) · Tunnel \(ByteFormatter.format(stats.tunnelInboundBytes))",
                     accent: .blue
                 )
+                .help("Total bytes received from remote hosts in the current scope.")
+
                 VisibilitySplitCard(
                     inspectedBytes: stats.inspectedTotalBytes,
                     tunnelBytes: stats.tunnelTotalBytes,
                     inspectedFraction: inspectedFraction,
                     records: stats.records
                 )
-                KPICard(
-                    title: "Privacy Findings",
-                    symbol: "!",
-                    value: "\(stats.totalFindings)",
-                    subtitle: stats.totalFindings == 0
-                        ? "No rule matches in scope"
-                        : "\(stats.hosts.filter { $0.findings > 0 }.count) host(s) with inferences",
-                    accent: stats.totalFindings > 0 ? .orange : .green
-                )
+
+                findingsCard
             }
 
             if let inflight, inflight.active > 0 {
@@ -225,24 +386,58 @@ private struct KPIStripView: View {
             }
         }
     }
+
+    @ViewBuilder
+    private var findingsCard: some View {
+        let card = KPICard(
+            title: "Privacy Findings",
+            systemImage: stats.totalFindings > 0 ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
+            value: "\(stats.totalFindings)",
+            subtitle: stats.totalFindings == 0
+                ? "No rule matches in scope"
+                : "\(stats.hosts.filter { $0.findings > 0 }.count) host(s) with inferences",
+            accent: stats.totalFindings > 0 ? .orange : .green,
+            showDisclosure: stats.totalFindings > 0 && onSelectFirstFinding != nil
+        )
+        .help("Rule-based privacy inferences detected across inspected requests (e.g. fingerprinting or telemetry).")
+
+        if stats.totalFindings > 0, let onSelectFirstFinding {
+            Button(action: onSelectFirstFinding) {
+                card
+            }
+            .buttonStyle(.plain)
+        } else {
+            card
+        }
+    }
 }
 
 private struct KPICard: View {
     let title: String
-    let symbol: String
+    let systemImage: String
     let value: String
     let subtitle: String
     let accent: Color
+    var showDisclosure: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text(symbol)
-                    .font(.caption.bold())
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(accent)
+                    .frame(width: 20, height: 20)
+                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if showDisclosure {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
             Text(value)
                 .font(.title2.bold().monospacedDigit())
@@ -254,13 +449,8 @@ private struct KPICard: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-        )
+        .torwaechterCard(padding: 12)
     }
 }
 
@@ -271,29 +461,60 @@ private struct VisibilitySplitCard: View {
     let records: Int
 
     var body: some View {
-        let pct = Int((inspectedFraction * 100).rounded())
+        let totalBytes = inspectedBytes + tunnelBytes
+        let pct = totalBytes == 0 ? 0 : Int((inspectedFraction * 100).rounded())
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Inspected vs Tunnel")
+            HStack(spacing: 5) {
+                Image(systemName: "eye.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.green)
+                    .frame(width: 20, height: 20)
+                    .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                Text("Visibility")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(pct)%")
+                    .lineLimit(1)
+                HelpPopoverButton(
+                    title: "Inspected vs. Opaque Tunnel",
+                    message: "Inspected traffic was explicitly opted in using your temporary session certificate, so Torwächter could read paths, headers, and allowed payload fields. Opaque Tunnel traffic passed through encrypted end-to-end—only the host, timing, and byte counts were recorded.",
+                    tip: "Choose which hosts to inspect in Record Setup before starting a session."
+                )
+                Spacer(minLength: 4)
+                Text("\(pct)% inspected")
                     .font(.caption.bold().monospacedDigit())
-                    .foregroundStyle(.green)
+                    .foregroundStyle(inspectedBytes > 0 ? .green : .secondary)
+                    .lineLimit(1)
             }
+
+            Text("\(records) req\(records == 1 ? "" : "s") in scope")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
 
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
-                let inspWidth = (inspectedBytes + tunnelBytes == 0) ? 0 : max(4, width * inspectedFraction)
-                HStack(spacing: 2) {
-                    if inspWidth > 0 {
-                        RoundedRectangle(cornerRadius: 4)
+                if totalBytes == 0 {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(.quaternary)
+                } else if inspectedBytes > 0 && tunnelBytes > 0 {
+                    let spacing: CGFloat = 2
+                    let available = max(width - spacing, 1)
+                    let minSeg = min(4.0, available / 2.0)
+                    let inspWidth = min(available - minSeg, max(minSeg, available * inspectedFraction))
+                    let tunWidth = max(minSeg, available - inspWidth)
+                    HStack(spacing: spacing) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(Color.green)
                             .frame(width: inspWidth)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.secondary.opacity(0.45))
+                            .frame(width: tunWidth)
                     }
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.blue.opacity(0.45))
+                } else if inspectedBytes > 0 {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.green)
+                } else {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.secondary.opacity(0.45))
                 }
             }
             .frame(height: 10)
@@ -301,19 +522,16 @@ private struct VisibilitySplitCard: View {
             HStack {
                 Text("Inspected \(ByteFormatter.format(inspectedBytes))")
                     .foregroundStyle(.green)
-                Spacer()
-                Text("\(records) reqs")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("Tunnel \(ByteFormatter.format(tunnelBytes))")
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             .font(.caption2.monospacedDigit())
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-        )
+        .torwaechterCard(padding: 12)
     }
 }
 
@@ -343,18 +561,9 @@ private struct LiveInFlightPill: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.red.opacity(0.12))
-                .allowsHitTesting(false)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.red.opacity(0.4), lineWidth: 0.75)
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(tint: .red, cornerRadius: 10, padding: 10)
+        .help("Active connections currently transferring data through the local proxy.")
     }
 }
 
@@ -365,32 +574,60 @@ struct DirectSocketBanner: View {
         summary.totalExternal > 0 ? .orange : .green
     }
 
+    private var headline: String {
+        if summary.totalExternal == 0 {
+            return "No direct bypass connections detected"
+        }
+        return "Bypass alert: \(summary.totalExternal) direct connection\(summary.totalExternal == 1 ? "" : "s") outside proxy"
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: summary.totalExternal > 0 ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
                 .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(summary.badgeText)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headline)
                     .font(.caption.bold().monospacedDigit())
-                Text("Watching \(summary.appName) (\(summary.matchedPIDCount) proc) · \(DirectSocketSummary.pollingDisclaimer)")
+                if summary.totalExternal > 0 {
+                    HStack(spacing: 6) {
+                        if summary.port443Count > 0 {
+                            DirectPortChip(label: "HTTPS (443): \(summary.port443Count)", tint: .orange)
+                        }
+                        if summary.port53Count > 0 {
+                            DirectPortChip(label: "DNS (53): \(summary.port53Count)", tint: .orange)
+                        }
+                        if summary.otherPortCount > 0 {
+                            DirectPortChip(label: "Other: \(summary.otherPortCount)", tint: .orange)
+                        }
+                    }
+                }
+                Text("Watching \(summary.appName) (\(summary.matchedPIDCount) proc\(summary.matchedPIDCount == 1 ? "" : "s")) · Polled every 2s")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            HelpPopoverButton(
+                title: "Direct (Unproxied) Connections",
+                message: "These are live outbound network sockets opened by the watched app directly to the internet, bypassing Torwächter's local proxy (for example, certificate-pinned services or apps ignoring proxy env vars). Port 443 is HTTPS and port 53 is DNS.",
+                tip: "Polled every 2 seconds via read-only macOS libproc. Very short-lived connections between polls may not appear."
+            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(tint.opacity(0.12))
-                .allowsHitTesting(false)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(tint.opacity(0.4), lineWidth: 0.75)
-        )
-        .help(DirectSocketSummary.pollingDisclaimer)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(tint: tint, cornerRadius: 10, padding: 11)
+    }
+}
+
+private struct DirectPortChip: View {
+    let label: String
+    let tint: Color
+
+    var body: some View {
+        Text(label)
+            .font(.caption2.bold().monospacedDigit())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.18), in: Capsule())
+            .foregroundStyle(tint)
     }
 }
 
@@ -398,9 +635,11 @@ struct DirectSocketBanner: View {
 
 private struct HostFlowCard: View {
     let hosts: [HostStat]
+    let totalHostCount: Int
     let segments: [HostFlowSegment]
     let activeFilter: String
     let onSelectHost: (String) -> Void
+    let onClearHostFilter: () -> Void
 
     private static let colorDomain = [
         "Outgoing · Inspected",
@@ -416,17 +655,55 @@ private struct HostFlowCard: View {
         .blue.opacity(0.42)
     ]
 
+    private var filteredHost: String? {
+        let trimmed = activeFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("host ==") else { return nil }
+        let value = trimmed.dropFirst("host ==".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Directional Host Flow")
-                        .font(.headline)
-                    Text("← Incoming (left) vs Outgoing (right) · solid = Inspected, tinted = Opaque Tunnel · click a host to filter")
+                    HStack(spacing: 6) {
+                        Text("Directional Host Flow")
+                            .font(.headline)
+                        HelpPopoverButton(
+                            title: "Reading Directional Host Flow",
+                            message: "Bars extending right (orange) show data leaving your Mac; bars extending left (blue) show responses coming back. Solid segments were inspected; faded segments were opaque encrypted tunnels.",
+                            tip: "Click any bar or host row below to filter the dashboard to that destination."
+                        )
+                    }
+                    Text("↓ Incoming (left) vs ↑ Outgoing (right) · solid = Inspected, tinted = Opaque Tunnel · click a host to filter")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                HStack(spacing: 8) {
+                    if totalHostCount > hosts.count {
+                        Text("Top \(hosts.count) of \(totalHostCount) hosts")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let filteredHost {
+                        Button(action: onClearHostFilter) {
+                            HStack(spacing: 4) {
+                                Text("Filtered: \(filteredHost)")
+                                    .font(.caption.bold().monospaced())
+                                    .lineLimit(1)
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption2)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.16), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear host filter and show all destinations")
+                    }
+                }
             }
 
             if hosts.isEmpty {
@@ -464,7 +741,7 @@ private struct HostFlowCard: View {
                 }
                 .chartYAxis {
                     AxisMarks(preset: .aligned, position: .leading) { value in
-                        AxisValueLabel {
+                        AxisValueLabel(centered: true) {
                             if let host = value.as(String.self) {
                                 Text(host)
                                     .font(.caption.monospaced())
@@ -494,63 +771,91 @@ private struct HostFlowCard: View {
                 Divider()
 
                 // Clickable Host Legend & Category Badges
-                VStack(spacing: 4) {
+                VStack(spacing: 3) {
                     ForEach(hosts) { h in
                         let isSelected = activeFilter.trimmingCharacters(in: .whitespacesAndNewlines) == "host == \(h.host)"
-                        Button {
-                            onSelectHost(h.host)
-                        } label: {
-                            HStack(spacing: 8) {
-                                CategoryBadge(category: h.category)
-                                Text(h.host)
-                                    .font(.caption.bold().monospaced())
-                                    .lineLimit(1)
-                                if h.findings > 0 {
-                                    Text("\(h.findings) finding\(h.findings == 1 ? "" : "s")")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.orange.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(.orange)
-                                }
-                                if h.errorRequests > 0 {
-                                    Text("\(h.errorRequests) err")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.red.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(.red)
-                                }
-                                Spacer()
-                                Text("↑ \(ByteFormatter.format(h.outboundBytes))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.orange)
-                                Text("↓ \(ByteFormatter.format(h.inboundBytes))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.blue)
-                                Text("\(h.requests) req")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 48, alignment: .trailing)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6)
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        HostFlowRow(
+                            host: h,
+                            isSelected: isSelected,
+                            onSelect: { onSelectHost(h.host) }
+                        )
                     }
                 }
             }
         }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard()
+    }
+}
+
+private struct HostFlowRow: View {
+    let host: HostStat
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let rowShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Button(action: onSelect) {
+            HStack(spacing: 8) {
+                CategoryBadge(category: host.category)
+                Text(host.host)
+                    .font(.caption.bold().monospaced())
+                    .lineLimit(1)
+                if host.findings > 0 {
+                    Text("\(host.findings) finding\(host.findings == 1 ? "" : "s")")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.orange)
+                        .help("Number of privacy rule matches observed on requests to this host.")
+                }
+                if host.errorRequests > 0 {
+                    Text("\(host.errorRequests) err")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.red)
+                        .help("Count of TLS handshake failures, tunnel resets, or HTTP 4xx/5xx responses on this host.")
+                }
+                Spacer()
+                Text("↑ \(ByteFormatter.format(host.outboundBytes))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.orange)
+                Text("↓ \(ByteFormatter.format(host.inboundBytes))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.blue)
+                Text("\(host.requests) req")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .trailing)
+                Image(systemName: isSelected ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.caption)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .opacity(isSelected || isHovered ? 1 : 0.25)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(
+                isSelected
+                    ? Color.accentColor.opacity(0.14)
+                    : (isHovered ? Color.primary.opacity(0.055) : Color.clear),
+                in: rowShape
+            )
+            .overlay(
+                rowShape.strokeBorder(
+                    isSelected ? Color.accentColor.opacity(0.35) : Color.clear,
+                    lineWidth: 0.75
+                )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Click to filter to \(host.host). Click again to clear.")
     }
 }
 
@@ -559,6 +864,7 @@ private struct HostFlowCard: View {
 private struct BidirectionalTimelineCard: View {
     let buckets: [TimelineBucket]
     let segments: [TimelineSegment]
+    let selectedTimestampMs: Int?
     let onSelectBucket: (TimelineBucket, Bool, Bool) -> Void
 
     private static let colorDomain = [
@@ -579,13 +885,25 @@ private struct BidirectionalTimelineCard: View {
         buckets.filter { $0.findings > 0 || $0.errors > 0 }
     }
 
+    private func isBucketSelected(_ bucket: TimelineBucket) -> Bool {
+        guard let ts = selectedTimestampMs else { return false }
+        return ts >= bucket.bucketMs && ts < bucket.bucketMs + 5000
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Bidirectional Traffic Timeline")
-                        .font(.headline)
-                    Text("Outgoing plotted above 0 (↑), Incoming plotted below 0 (↓) · markers flag privacy findings & TLS/tunnel errors")
+                    HStack(spacing: 6) {
+                        Text("Bidirectional Traffic Timeline")
+                            .font(.headline)
+                        HelpPopoverButton(
+                            title: "Reading the Traffic Timeline",
+                            message: "Traffic is grouped into 5-second buckets. Bars above 0 (orange) show outgoing bytes; bars below 0 (blue) show incoming bytes. Orange shield markers flag privacy findings; red octagon markers flag TLS or tunnel failures.",
+                            tip: "Click any bar or marker pill below to jump to an exchange from that 5-second window in the Detail Inspector."
+                        )
+                    }
+                    Text("5-second buckets · Outgoing plotted above 0 (↑), Incoming plotted below 0 (↓) · markers flag privacy findings & TLS/tunnel errors")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -618,9 +936,7 @@ private struct BidirectionalTimelineCard: View {
                             x: .value("Time", bucket.date),
                             y: .value("Finding", Double(bucket.outboundBytes))
                         )
-                        .symbol(.diamond)
-                        .symbolSize(70)
-                        .foregroundStyle(.orange)
+                        .opacity(0)
                         .annotation(position: .top, spacing: 4) {
                             Image(systemName: "exclamationmark.shield.fill")
                                 .font(.caption2)
@@ -633,9 +949,7 @@ private struct BidirectionalTimelineCard: View {
                             x: .value("Time", bucket.date),
                             y: .value("Error", -Double(bucket.inboundBytes))
                         )
-                        .symbol(.triangle)
-                        .symbolSize(70)
-                        .foregroundStyle(.red)
+                        .opacity(0)
                         .annotation(position: .bottom, spacing: 4) {
                             Image(systemName: "xmark.octagon.fill")
                                 .font(.caption2)
@@ -644,6 +958,7 @@ private struct BidirectionalTimelineCard: View {
                     }
                 }
                 .chartForegroundStyleScale(domain: Self.colorDomain, range: Self.colorRange)
+                .chartXScale(range: .plotDimension(padding: 20))
                 .chartYAxis {
                     AxisMarks(values: .automatic(desiredCount: 5)) { value in
                         AxisGridLine()
@@ -656,6 +971,24 @@ private struct BidirectionalTimelineCard: View {
                         }
                     }
                 }
+                .chartOverlay { proxy in
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture { location in
+                                guard let plotFrame = proxy.plotFrame else { return }
+                                let origin = geo[plotFrame].origin
+                                let relativeX = location.x - origin.x
+                                if let date: Date = proxy.value(atX: relativeX) {
+                                    let targetMs = Int(date.timeIntervalSince1970 * 1000)
+                                    if let nearest = buckets.min(by: { abs($0.bucketMs - targetMs) < abs($1.bucketMs - targetMs) }) {
+                                        onSelectBucket(nearest, nearest.findings > 0, nearest.errors > 0)
+                                    }
+                                }
+                            }
+                    }
+                }
                 .chartLegend(position: .bottom, alignment: .leading)
                 .frame(height: 220)
 
@@ -666,6 +999,7 @@ private struct BidirectionalTimelineCard: View {
                             .foregroundStyle(.secondary)
                         FlowChipLayout(spacing: 6) {
                             ForEach(annotatedBuckets) { bucket in
+                                let selected = isBucketSelected(bucket)
                                 Button {
                                     onSelectBucket(bucket, bucket.findings > 0, bucket.errors > 0)
                                 } label: {
@@ -682,23 +1016,30 @@ private struct BidirectionalTimelineCard: View {
                                                 .font(.caption2.bold())
                                                 .foregroundStyle(.red)
                                         }
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 8, weight: .semibold))
+                                            .foregroundStyle(.secondary)
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(.quaternary.opacity(0.6), in: Capsule())
+                                    .background(
+                                        selected ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.14),
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(selected ? Color.accentColor.opacity(0.65) : Color.clear, lineWidth: 1)
+                                    )
                                 }
                                 .buttonStyle(.plain)
+                                .help("Jump to an exchange in this 5-second window in the Detail Inspector.")
                             }
                         }
                     }
                 }
             }
         }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard()
     }
 }

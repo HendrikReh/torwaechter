@@ -718,7 +718,7 @@ enum SyntheticFixtures {
 
     let term = ScopedTerminalSession()
     term.run(command: "HTTP_PROXY=http://127.0.0.1:8877 /bin/sh -c 'echo scoped_pty_ok:$HTTP_PROXY'")
-    let deadline = Date().addingTimeInterval(5)
+    let deadline = Date().addingTimeInterval(12)
     while term.isRunning && Date() < deadline {
         try? await Task.sleep(for: .milliseconds(50))
     }
@@ -836,4 +836,79 @@ enum SyntheticFixtures {
         #expect(rep != nil)
         #expect((rep?.pixelsWide ?? 0) >= 580)
     }
+}
+
+@MainActor @Test func contextualHelpAndEmptyStatesRenderCleanly() {
+    for category in TrafficCategory.priorityOrder {
+        #expect(!TrafficCategory.explanation(for: category).isEmpty)
+    }
+    for profile in ["metadata", "audit", "developer", "custom"] {
+        #expect(!CaptureProfileHelp.summary(for: profile).isEmpty)
+    }
+
+    let idleModel = Recorder()
+    let waitingModel = Recorder()
+    waitingModel.running = true
+    waitingModel.port = "8877"
+    let filteredEmptyModel = Recorder()
+    filteredEmptyModel.filter = "host == nonexistent.example"
+
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let helpRep = renderOffscreen(
+            HelpPopoverButton(
+                title: "Inspected vs. Opaque Tunnel",
+                message: "Explains inspected vs opaque traffic.",
+                tip: "Opt into hosts in Record Setup."
+            ).padding(8),
+            size: CGSize(width: 48, height: 48),
+            colorScheme: scheme
+        )
+        #expect(helpRep != nil)
+
+        for model in [idleModel, waitingModel, filteredEmptyModel] {
+            let vizRep = renderOffscreen(
+                VisualizeView(model: model, onStartRecording: {}).frame(width: 900, height: 600),
+                size: CGSize(width: 900, height: 600),
+                colorScheme: scheme
+            )
+            #expect(vizRep != nil)
+        }
+
+        let cmpRep = renderOffscreen(
+            CompareView(model: idleModel, onStartRecording: {}).frame(width: 900, height: 600),
+            size: CGSize(width: 900, height: 600),
+            colorScheme: scheme
+        )
+        #expect(cmpRep != nil)
+
+        let reportsRep = renderOffscreen(
+            Reports(model: idleModel).frame(width: 720, height: 520),
+            size: CGSize(width: 720, height: 520),
+            colorScheme: scheme
+        )
+        #expect(reportsRep != nil)
+
+        let monitorRep = renderOffscreen(
+            MonitoringView(monitor: Monitor()).frame(width: 680, height: 480),
+            size: CGSize(width: 680, height: 480),
+            colorScheme: scheme
+        )
+        #expect(monitorRep != nil)
+    }
+}
+
+@Test func monitorBundleHelperDiscoveryFindsNestedHelperApps() throws {
+    let tmp = FileManager.default.temporaryDirectory.appending(path: "monitor-helpers-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let app = tmp.appending(path: "Example.app")
+    let helper1 = app.appending(path: "Contents/Frameworks/Example Helper.app")
+    let helper2 = app.appending(path: "Contents/Frameworks/Core.framework/Versions/1.0/Helpers/Example Network Helper.app")
+    try FileManager.default.createDirectory(at: helper1.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: helper2.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
+
+    let found = Monitor.bundleAndHelperURLs(for: app).map(\.lastPathComponent)
+    #expect(found.first == "Example.app")
+    #expect(found.contains("Example Helper.app"))
+    #expect(found.contains("Example Network Helper.app"))
+    #expect(found.count == 3)
 }

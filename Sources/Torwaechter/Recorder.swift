@@ -33,6 +33,7 @@ import SwiftUI
     @Published var selected: String?
     @Published var session: String?
     @Published var saved = UserDefaults.standard.stringArray(forKey: "filters") ?? []
+    @Published var requestRecordSetup = false
     @Published var appearance = AppearanceMode(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
     }
@@ -46,6 +47,7 @@ import SwiftUI
     private var openTerminalOnStart = false
     private var statsAvailable = true
     private var socketWatchTask: Task<Void, Never>?
+    private var knownSessions: Set<String> = []
 
     func toggleAppearance(current: ColorScheme) {
         appearance = appearance.toggled(from: current)
@@ -89,7 +91,7 @@ import SwiftUI
     }
 
     var sessions: [String] {
-        var set = Set(rows.map(\.session))
+        var set = knownSessions.union(rows.map(\.session))
         if let activeSessionID, !activeSessionID.isEmpty {
             set.insert(activeSessionID)
         }
@@ -169,7 +171,15 @@ import SwiftUI
                 rootURL = root
                 expires = Date().addingTimeInterval(86400)
                 certURL = root
-                message = "Client trust file  \(root.path)"
+                let hostCount = max(
+                    1,
+                    trimmedHosts
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .count
+                )
+                message = "Inspecting \(hostCount) \(hostCount == 1 ? "host" : "hosts") · 24h session cert ready"
             } else {
                 certURL = nil
                 message = "HTTPS tunnels only"
@@ -256,6 +266,9 @@ import SwiftUI
         if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
             if let sid = obj["session"] as? String {
                 activeSessionID = sid
+                if !sid.isEmpty {
+                    knownSessions.insert(sid)
+                }
             }
             if let boundPort = obj["port"] as? Int {
                 port = String(boundPort)
@@ -424,6 +437,7 @@ import SwiftUI
             }.value
 
             if queryKey == "\(session ?? "")|\(selectedApp ?? "")|\(combinedListFilter())" {
+                knownSessions.formUnion(decodedRows.map(\.session))
                 rows = decodedRows
                 if statsUnsupported {
                     statsAvailable = false
@@ -438,8 +452,14 @@ import SwiftUI
     }
 
     func save() {
-        guard !filter.isEmpty, !saved.contains(filter) else { return }
-        saved.append(filter)
+        let trimmed = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !saved.contains(trimmed) else { return }
+        saved.append(trimmed)
+        UserDefaults.standard.set(saved, forKey: "filters")
+    }
+
+    func removeSavedFilter(_ query: String) {
+        saved.removeAll { $0 == query }
         UserDefaults.standard.set(saved, forKey: "filters")
     }
 }

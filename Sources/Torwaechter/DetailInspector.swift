@@ -191,62 +191,65 @@ struct DetailInspector: View {
     }
 
     var body: some View {
-        if let item = model.current {
-            VStack(spacing: 0) {
-                // Header & Tab Selector
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(item.method)
-                            .font(.caption.bold().monospaced())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
-                            .foregroundStyle(Color.accentColor)
-                        Text(item.host)
-                            .font(.headline)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        VisibilityTierBadge(tier: item.visibilityTier)
-                    }
-
-                    if !item.path.isEmpty {
-                        Text(item.path)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .textSelection(.enabled)
-                    }
-
-                    Picker("Inspector tab", selection: $tab) {
-                        ForEach(DetailTab.allCases) { t in
-                            Text(t.rawValue).tag(t)
+        Group {
+            if let item = model.current {
+                VStack(spacing: 0) {
+                    // Pinned Exchange Header & Tab Selector
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 7) {
+                            HTTPMethodBadge(method: item.method)
+                            Text(item.host)
+                                .font(.headline)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 6)
+                            VisibilityTierBadge(tier: item.visibilityTier)
                         }
+
+                        if !item.path.isEmpty {
+                            Text(item.path)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                        }
+
+                        Picker("Inspector tab", selection: $tab) {
+                            ForEach(DetailTab.allCases) { t in
+                                Text(t.rawValue).tag(t)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-                .padding(12)
-                .background(Color(nsColor: .controlBackgroundColor))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(.bar)
 
-                Divider()
+                    Divider()
 
-                switch tab {
-                case .whatLeft:
-                    WhatLeftTabView(row: item)
-                case .connection:
-                    ConnectionTrustTabView(row: item)
-                case .rawJSON:
-                    RawJSONTabView(details: item.details, copied: $copiedJSON)
+                    switch tab {
+                    case .whatLeft:
+                        WhatLeftTabView(row: item, onViewFailureEvidence: { tab = .connection })
+                    case .connection:
+                        ConnectionTrustTabView(row: item)
+                    case .rawJSON:
+                        RawJSONTabView(details: item.details, copied: $copiedJSON)
+                    }
                 }
+                .background(Color(nsColor: .windowBackgroundColor))
+            } else {
+                ContentUnavailableView(
+                    "Select an exchange",
+                    systemImage: "sidebar.right",
+                    description: Text("Click a host, timeline marker, or exchange row to inspect what left your Mac.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
-            .background(Color(nsColor: .windowBackgroundColor))
-        } else {
-            ContentUnavailableView(
-                "Select an exchange",
-                systemImage: "sidebar.right",
-                description: Text("Click a host, timeline marker, or exchange row to inspect what left your Mac.")
-            )
+        }
+        .onChange(of: model.selected) { _, _ in
+            copiedJSON = false
         }
     }
 }
@@ -255,6 +258,7 @@ struct DetailInspector: View {
 
 private struct WhatLeftTabView: View {
     let row: Row
+    let onViewFailureEvidence: () -> Void
 
     private var groups: [(status: FieldCaptureStatus, fields: [ExtractedField])] {
         DetailFieldExtractor.grouped(from: row)
@@ -264,34 +268,55 @@ private struct WhatLeftTabView: View {
         DetailFieldExtractor.fingerprintingGrid(for: row)
     }
 
+    private var isFailureTier: Bool {
+        row.visibilityTier == .tlsFailed || row.visibilityTier == .tunnelError
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if isFailureTier {
+                    FailureHighlightCard(row: row, onViewFailureEvidence: onViewFailureEvidence)
+                }
+
                 if !row.findings.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Observed Inferences")
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                        ForEach(row.findings) { finding in
-                            HStack(spacing: 8) {
-                                CategoryBadge(category: finding.category)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(finding.inference)
-                                        .font(.callout.weight(.medium))
-                                    Text("Confidence: \(finding.confidence)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Label("Observed Inferences", systemImage: "exclamationmark.shield.fill")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Text("\(row.findings.count)")
+                                .font(.caption.bold().monospacedDigit())
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.15), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(row.findings) { finding in
+                                HStack(alignment: .top, spacing: 8) {
+                                    CategoryBadge(category: finding.category)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(finding.inference)
+                                            .font(.callout.weight(.medium))
+                                        Text("Confidence: \(finding.confidence)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .help("Rule match strength (high/medium/low) based on host, path, and observed field evidence.")
+                                    }
+                                    Spacer()
                                 }
-                                Spacer()
+                                if finding.id != row.findings.last?.id {
+                                    Divider().opacity(0.4)
+                                }
                             }
-                            .padding(8)
-                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-                            )
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .torwaechterCard(padding: 12)
                 }
 
                 if let grid = fingerprintGrid {
@@ -299,45 +324,127 @@ private struct WhatLeftTabView: View {
                 }
 
                 if groups.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label(
-                            row.visibilityTier == .opaqueTunnel
-                                ? "Opaque encrypted tunnel — no payload fields visible"
-                                : "No outbound query or JSON body fields captured",
-                            systemImage: row.visibilityTier == .opaqueTunnel ? "lock.fill" : "doc.text"
-                        )
-                        .font(.callout.weight(.medium))
+                    if !isFailureTier {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(
+                                row.visibilityTier == .opaqueTunnel
+                                    ? "Opaque encrypted tunnel — no payload fields visible"
+                                    : "No outbound query or JSON body fields captured",
+                                systemImage: row.visibilityTier == .opaqueTunnel ? "lock.fill" : "doc.text"
+                            )
+                            .font(.callout.weight(.medium))
 
-                        if !row.requestState.isEmpty {
-                            Text("Request body state: \(row.requestState) (\(ByteFormatter.format(row.requestBytes)))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            if row.visibilityTier == .opaqueTunnel {
+                                Text("Only host, timing, and directional byte counts are recorded for encrypted tunnels. Add this host under Inspect HTTPS hosts in Record Setup to opt it into inspection.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if !row.requestState.isEmpty {
+                                Text("Request body state: \(row.requestState) (\(ByteFormatter.format(row.requestBytes)))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .torwaechterCard(padding: 12)
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 } else {
+                    HStack(spacing: 6) {
+                        Text("Captured Outbound Fields")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        HelpPopoverButton(
+                            title: "Field Capture States",
+                            message: "All listed fields were sent by the app. Retained values were saved as observed. Redacted credential values were detected as secrets (tokens, keys, auth) and scrubbed before saving. Withheld by profile values were intentionally omitted from storage by your active privacy profile (e.g. metadata or audit)."
+                        )
+                        Spacer()
+                    }
+
                     ForEach(groups, id: \.status) { group in
                         FieldGroupCard(status: group.status, fields: group.fields)
                     }
                 }
             }
-            .padding(12)
+            .padding(14)
         }
+    }
+}
+
+private struct FailureHighlightCard: View {
+    let row: Row
+    let onViewFailureEvidence: () -> Void
+
+    private var accent: Color {
+        row.visibilityTier == .tlsFailed ? .red : .orange
+    }
+
+    private var title: String {
+        row.visibilityTier == .tlsFailed
+            ? "TLS handshake failed before HTTP exchange"
+            : "Tunnel relay ended with a socket error"
+    }
+
+    private var failureDetail: String {
+        if let tls = row.tlsFailure, !tls.isEmpty {
+            return "TLS failure: \(tls)"
+        }
+        if let tf = row.tunnelFailure {
+            return "Tunnel failure: \(tf.summary)"
+        }
+        return "Coverage state: \(row.coverage.isEmpty ? "unknown" : row.coverage)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: row.visibilityTier.systemImage)
+                .font(.subheadline.bold())
+                .foregroundStyle(accent)
+
+            Text(failureDetail)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+
+            if let progress = row.tlsProgress, !progress.isEmpty {
+                Text("Progress: \(progress)")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("No decrypted HTTP payload was captured. Primary failure evidence is preserved verbatim without retries.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Button("View Failure Evidence →", action: onViewFailureEvidence)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(tint: accent, padding: 12)
     }
 }
 
 struct FingerprintingBaselineCard: View {
     let summary: FingerprintingGridSummary
+    @State private var showAllBaselineKeys = false
+
+    init(summary: FingerprintingGridSummary) {
+        self.summary = summary
+    }
 
     private let columns = [GridItem(.adaptive(minimum: 52, maximum: 76), spacing: 5)]
 
+    private var redactedCount: Int {
+        summary.cells.filter { $0.state == .redacted }.count
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 6) {
                 Label("78-Field Fingerprinting Baseline", systemImage: "square.grid.3x3.fill")
                     .font(.subheadline.bold())
+                HelpPopoverButton(
+                    title: "78-Field Sift Fingerprinting Baseline",
+                    message: "Compares outbound query keys against a known 78-field device/browser fingerprinting schema (used by fraud & analytics SDKs like Sift). Green keys were sent and captured, purple lock keys were scrubbed as credentials, dashed gray keys were absent, and orange 'Unexpected' keys are extra parameters beyond the baseline."
+                )
                 Spacer()
                 Text("\(summary.matchedCount) / \(summary.totalBaseline) matched")
                     .font(.caption.bold().monospacedDigit())
@@ -347,9 +454,11 @@ struct FingerprintingBaselineCard: View {
                     .foregroundStyle(.orange)
             }
 
-            HStack(spacing: 12) {
+            FlowChipLayout(spacing: 10) {
                 Label("\(summary.matchedCount) present", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
+                Label("\(redactedCount) redacted", systemImage: "lock.fill")
+                    .foregroundStyle(redactedCount > 0 ? Color.purple : Color.secondary)
                 Label("\(summary.missingFields.count) missing", systemImage: "minus.circle")
                     .foregroundStyle(.secondary)
                 Label("\(summary.additionalFields.count) unexpected", systemImage: "exclamationmark.triangle.fill")
@@ -375,26 +484,27 @@ struct FingerprintingBaselineCard: View {
                             .background(Color.orange.opacity(0.22), in: Capsule())
                             .foregroundStyle(.orange)
                             .overlay(Capsule().strokeBorder(Color.orange.opacity(0.6), lineWidth: 0.75))
+                            .help("Key '\(key)' was sent in this request but is not part of the 78-field Sift baseline.")
                         }
                     }
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 5) {
-                ForEach(summary.cells) { cell in
-                    BaselineFieldChip(cell: cell)
+            DisclosureGroup("Inspect all \(summary.totalBaseline) Sift baseline keys", isExpanded: $showAllBaselineKeys) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 5) {
+                    ForEach(summary.cells) { cell in
+                        BaselineFieldChip(cell: cell)
+                    }
                 }
+                .padding(.top, 6)
             }
+            .font(.caption.weight(.medium))
         }
-        .padding(10)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.orange.opacity(0.4), lineWidth: 1)
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(tint: .orange, padding: 12)
     }
 }
 
@@ -429,10 +539,10 @@ private struct BaselineFieldChip: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
         .padding(.horizontal, 4)
-        .background(bg, in: RoundedRectangle(cornerRadius: 5))
+        .background(bg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .foregroundStyle(fg)
         .overlay(
-            RoundedRectangle(cornerRadius: 5)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .strokeBorder(
                     cell.state == .missing ? Color.secondary.opacity(0.25) : Color.clear,
                     style: StrokeStyle(lineWidth: 0.75, dash: [3, 2])
@@ -479,8 +589,9 @@ private struct FieldGroupCard: View {
                             .font(.system(size: 9, weight: .semibold, design: .monospaced))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 2)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                             .foregroundStyle(.secondary)
+                            .help(field.origin == .query ? "Sent in the URL query string." : "Sent inside the request JSON body.")
                         Text(field.keyPath)
                             .font(.caption.bold().monospaced())
                             .textSelection(.enabled)
@@ -498,12 +609,8 @@ private struct FieldGroupCard: View {
                 }
             }
         }
-        .padding(10)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(padding: 12)
     }
 }
 
@@ -513,7 +620,8 @@ private struct ConnectionTrustTabView: View {
     let row: Row
 
     private var sentRatio: Double {
-        let total = max(1, row.requestBytes + row.responseBytes)
+        let total = row.requestBytes + row.responseBytes
+        guard total > 0 else { return 0 }
         return Double(row.requestBytes) / Double(total)
     }
 
@@ -534,13 +642,20 @@ private struct ConnectionTrustTabView: View {
                 }
 
                 // Visibility & Trust Card
-                InspectorSectionCard(title: "Visibility & Trust Tier", systemImage: row.visibilityTier.systemImage) {
+                InspectorSectionCard(
+                    title: "Visibility & Trust Tier",
+                    systemImage: row.visibilityTier.systemImage,
+                    helpTitle: "Visibility Tiers & Coverage",
+                    helpMessage: "Inspected: decrypted via explicit session trust. Opaque Tunnel: encrypted CONNECT relay (host & bytes only). TLS Failed: handshake failed before HTTP—original TLS error preserved. Tunnel Error: socket reset or dropped mid-relay.",
+                    helpTip: "The raw coverage code on the right is the exact recorder state."
+                ) {
                     HStack {
                         VisibilityTierBadge(tier: row.visibilityTier)
                         Spacer()
                         Text(row.coverage.isEmpty ? "unknown" : row.coverage)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
+                            .help("Exact recorder coverage state for this exchange.")
                     }
                     Text(row.visibilityTier.explanation)
                         .font(.caption)
@@ -558,7 +673,13 @@ private struct ConnectionTrustTabView: View {
 
                 // TLS / Tunnel Failure Card
                 if row.tlsFailure != nil || row.tunnelFailure != nil {
-                    InspectorSectionCard(title: "Primary Failure Evidence", systemImage: "exclamationmark.triangle.fill") {
+                    InspectorSectionCard(
+                        title: "Primary Failure Evidence",
+                        systemImage: "exclamationmark.triangle.fill",
+                        tint: row.visibilityTier == .tlsFailed ? .red : .orange,
+                        helpTitle: "Primary Failure Evidence",
+                        helpMessage: "Torwächter never retries failed encrypted calls or hides transport errors. TLS failure records why a handshake failed (e.g., certificate pinning or unknown CA). Client EOF / Origin EOF shows which side closed the TCP connection cleanly before a reset or error occurred."
+                    ) {
                         if let tls = row.tlsFailure {
                             LabeledRow("TLS failure", value: tls, monospaced: true)
                         }
@@ -568,13 +689,15 @@ private struct ConnectionTrustTabView: View {
                         if let tf = row.tunnelFailure {
                             LabeledRow("Tunnel failure", value: tf.summary, monospaced: true)
                             LabeledRow("Client EOF", value: tf.clientEof ? "yes" : "no", monospaced: true)
+                                .help("Whether the local app (Client) or remote server (Origin) sent a clean TCP end-of-file before the error.")
                             LabeledRow("Origin EOF", value: tf.originEof ? "yes" : "no", monospaced: true)
+                                .help("Whether the local app (Client) or remote server (Origin) sent a clean TCP end-of-file before the error.")
                         }
                     }
                 }
 
-                // Directional Byte Comparison Bar
-                InspectorSectionCard(title: "Directional Transfer", systemImage: "arrow.up.arrow.down") {
+                // Directional Byte Breakdown Card
+                InspectorSectionCard(title: "Directional Byte Breakdown", systemImage: "arrow.up.arrow.down") {
                     HStack {
                         Label("↑ Sent \(ByteFormatter.format(row.requestBytes))", systemImage: "arrow.up.right")
                             .font(.caption.bold().monospacedDigit())
@@ -587,12 +710,28 @@ private struct ConnectionTrustTabView: View {
 
                     GeometryReader { geo in
                         let width = max(geo.size.width, 1)
-                        let sentWidth = (row.totalBytes == 0) ? width * 0.5 : max(4, width * sentRatio)
-                        HStack(spacing: 2) {
-                            RoundedRectangle(cornerRadius: 4)
+                        if row.totalBytes == 0 {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(.quaternary)
+                        } else if row.requestBytes > 0 && row.responseBytes > 0 {
+                            let spacing: CGFloat = 2
+                            let available = max(width - spacing, 1)
+                            let minSeg = min(4.0, available / 2.0)
+                            let sentWidth = min(available - minSeg, max(minSeg, available * sentRatio))
+                            let recvWidth = max(minSeg, available - sentWidth)
+                            HStack(spacing: spacing) {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.orange)
+                                    .frame(width: sentWidth)
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.blue)
+                                    .frame(width: recvWidth)
+                            }
+                        } else if row.requestBytes > 0 {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(Color.orange)
-                                .frame(width: sentWidth)
-                            RoundedRectangle(cornerRadius: 4)
+                        } else {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(Color.blue)
                         }
                     }
@@ -600,8 +739,10 @@ private struct ConnectionTrustTabView: View {
 
                     HStack {
                         Text("Request state: \(row.requestState.isEmpty ? "—" : row.requestState)")
+                            .help("How the HTTP body was handled by your capture profile (e.g. captured, withheld, omitted, empty).")
                         Spacer()
                         Text("Response state: \(row.responseState.isEmpty ? "—" : row.responseState)")
+                            .help("How the HTTP body was handled by your capture profile (e.g. captured, withheld, omitted, empty).")
                     }
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -630,7 +771,7 @@ private struct ConnectionTrustTabView: View {
                     }
                 }
             }
-            .padding(12)
+            .padding(14)
         }
     }
 }
@@ -640,32 +781,48 @@ private struct ConnectionTrustTabView: View {
 private struct RawJSONTabView: View {
     let details: String
     @Binding var copied: Bool
+    @State private var resetTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Pretty-printed exchange JSON")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(copied ? "Copied" : "Copy JSON", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    ScopedLauncher.copyToPasteboard(details)
-                    copied = true
+            VStack(spacing: 0) {
+                HStack {
+                    Label("Pretty-printed exchange JSON", systemImage: "curlybraces")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(copied ? "Copied" : "Copy JSON", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        ScopedLauncher.copyToPasteboard(details)
+                        copied = true
+                        resetTask?.cancel()
+                        resetTask = Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            if !Task.isCancelled { copied = false }
+                        }
+                    }
+                    .controlSize(.small)
+                    .help("Copy the full pretty-printed exchange record to the clipboard.")
                 }
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
-            Divider()
+                Divider()
 
-            ScrollView([.vertical, .horizontal]) {
-                Text(details)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                ScrollView([.vertical, .horizontal]) {
+                    Text(details)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .torwaechterCard(padding: 0)
+            .padding(14)
+        }
+        .onDisappear {
+            resetTask?.cancel()
         }
     }
 }
@@ -682,6 +839,7 @@ struct VisibilityTierBadge: View {
             .padding(.vertical, 3)
             .background(tier.color.opacity(0.16), in: Capsule())
             .foregroundStyle(tier.color)
+            .help(tier.explanation)
     }
 }
 
@@ -696,27 +854,33 @@ struct CategoryBadge: View {
             .padding(.vertical, 3)
             .background(color.opacity(0.16), in: Capsule())
             .foregroundStyle(color)
+            .help(TrafficCategory.explanation(for: category))
     }
 }
 
 private struct InspectorSectionCard<Content: View>: View {
     let title: String
     let systemImage: String
+    var tint: Color? = nil
+    var helpTitle: String? = nil
+    var helpMessage: String? = nil
+    var helpTip: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: systemImage)
-                .font(.subheadline.bold())
+            HStack(spacing: 6) {
+                Label(title, systemImage: systemImage)
+                    .font(.subheadline.bold())
+                if let helpTitle, let helpMessage {
+                    HelpPopoverButton(title: helpTitle, message: helpMessage, tip: helpTip)
+                }
+                Spacer()
+            }
             content()
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-        )
+        .torwaechterCard(tint: tint, padding: 12)
     }
 }
 
@@ -751,39 +915,48 @@ struct FlowChipLayout: Layout {
     var spacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? 360
+        let proposed = proposal.width
+        let maxWidth: CGFloat = (proposed != nil && proposed!.isFinite && proposed! > 0) ? proposed! : 360
+        let childProposal = ProposedViewSize(width: maxWidth, height: nil)
         var x: CGFloat = 0
         var y: CGFloat = 0
         var lineHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxWidth {
+            let rawSize = subview.sizeThatFits(childProposal)
+            let width = min(rawSize.width, maxWidth)
+            if x > 0 && x + width > maxWidth {
                 x = 0
                 y += lineHeight + spacing
                 lineHeight = 0
             }
-            x += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
+            x += width + spacing
+            lineHeight = max(lineHeight, rawSize.height)
         }
         return CGSize(width: maxWidth, height: y + lineHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = max(bounds.width, 1)
+        let childProposal = ProposedViewSize(width: maxWidth, height: nil)
         var x = bounds.minX
         var y = bounds.minY
         var lineHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
+            let rawSize = subview.sizeThatFits(childProposal)
+            let clampedWidth = min(rawSize.width, maxWidth)
+            if x > bounds.minX && x + clampedWidth > bounds.maxX {
                 x = bounds.minX
                 y += lineHeight + spacing
                 lineHeight = 0
             }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                proposal: ProposedViewSize(width: clampedWidth, height: rawSize.height)
+            )
+            x += clampedWidth + spacing
+            lineHeight = max(lineHeight, rawSize.height)
         }
     }
 }

@@ -280,6 +280,25 @@ enum TrafficCategory {
         default: "globe"
         }
     }
+
+    static func explanation(for category: String) -> String {
+        switch category {
+        case "fingerprinting":
+            "Collects device, browser, or environment signals that can identify this Mac."
+        case "telemetry":
+            "Usage analytics, metrics, or event tracking."
+        case "error-reporting":
+            "Crash logs or diagnostic exception reports."
+        case "sdk":
+            "Third-party SDK initialization or background sync."
+        case "configuration":
+            "Remote feature flags or app settings fetch."
+        case "api":
+            "Core application API traffic."
+        default:
+            "Uncategorized destination traffic."
+        }
+    }
 }
 
 struct Row: Identifiable, Sendable, Equatable {

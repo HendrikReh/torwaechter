@@ -30,16 +30,27 @@ import SwiftUI
         Window("Connection monitor", id: "monitor") {
             MonitoringView(monitor: monitor).preferredColorScheme(model.appearance.colorScheme)
         }
-        Window("Audit and compare", id: "reports") {
+        Window("Reports & Export", id: "reports") {
             Reports(model: model).preferredColorScheme(model.appearance.colorScheme)
         }
         Window("Exchange", id: "detail") {
             Details(model: model).frame(minWidth: 480, minHeight: 420).preferredColorScheme(model.appearance.colorScheme)
         }
         MenuBarExtra("Torwächter", systemImage: model.running ? "record.circle.fill" : "shield") {
-            Button("Connection monitor…") { openWindow(id: "monitor") }
             Button("Show Traffic") { openWindow(id: "traffic"); NSApp.activate(ignoringOtherApps: true) }
-            if model.running { Button("Stop Recording") { model.stop() } }
+            if model.running {
+                Button("Stop Recording") { model.stop() }
+            } else {
+                Button("Start Recording…") {
+                    openWindow(id: "traffic")
+                    NSApp.activate(ignoringOtherApps: true)
+                    model.requestRecordSetup = true
+                }
+            }
+            Button("Connection monitor…") {
+                openWindow(id: "monitor")
+                NSApp.activate(ignoringOtherApps: true)
+            }
             Divider()
             Menu("Appearance") {
                 ForEach(AppearanceMode.allCases, id: \.self) { mode in
@@ -73,6 +84,7 @@ struct Dashboard: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var setup = false
     @State private var copiedCommand = false
+    @State private var copyCommandResetTask: Task<Void, Never>?
 
     private let filterSuggestions = [
         "app == \"Claude Code\"",
@@ -156,9 +168,22 @@ struct Dashboard: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Apply filter " + query)
+                            .help("Click to apply filter; right-click to remove")
+                            .contextMenu {
+                                Button("Remove Filter", role: .destructive) {
+                                    model.removeSavedFilter(query)
+                                }
+                            }
                         }
                     }
                 }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    TorwaechterSidebarHeader(running: model.running)
+                    Divider()
+                }
+                .background(.bar)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
@@ -184,8 +209,8 @@ struct Dashboard: View {
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 235)
         } content: {
-            VStack(alignment: .leading, spacing: 8) {
-                // Top Mode Switcher + Shared Filter Bar
+            VStack(alignment: .leading, spacing: 0) {
+                // Top Mode Switcher + Shared Filter Bar (.bar chrome header)
                 VStack(spacing: 8) {
                     HStack(spacing: 10) {
                         Picker("View mode", selection: $model.viewMode) {
@@ -195,7 +220,7 @@ struct Dashboard: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(maxWidth: 340)
+                        .frame(maxWidth: 360)
 
                         if let app = model.selectedApp {
                             ActiveScopeChip(label: "App: \(app)") {
@@ -212,27 +237,54 @@ struct Dashboard: View {
                         Spacer()
                     }
 
-                    HStack {
-                        TextField("Filter exchanges (e.g. app == \"Claude Code\" and privacy.category == fingerprinting)", text: $model.filter)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityHint("Enter a field, operator and value. Join conditions with and.")
-                            .textInputSuggestions {
-                                ForEach(filterSuggestions.filter { $0.hasPrefix(model.filter) }, id: \.self) { Text($0) }
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("Filter exchanges (e.g. app == \"Claude Code\" and privacy.category == fingerprinting)", text: $model.filter)
+                                .textFieldStyle(.plain)
+                                .font(.callout)
+                                .accessibilityHint("Enter a field, operator and value. Join conditions with and.")
+                                .textInputSuggestions {
+                                    ForEach(filterSuggestions.filter { $0.hasPrefix(model.filter) }, id: \.self) { Text($0) }
+                                }
+                                .onSubmit {
+                                    model.error = ""
+                                    Task { await model.reload(force: true) }
+                                }
+                            if !model.filter.isEmpty {
+                                Button {
+                                    model.filter = ""
+                                    Task { await model.reload(force: true) }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Clear filter")
                             }
-                            .onSubmit {
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                        )
+
+                        if !model.filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("Apply") {
                                 model.error = ""
                                 Task { await model.reload(force: true) }
                             }
-                        if !model.filter.isEmpty {
-                            Button {
-                                model.filter = ""
-                                Task { await model.reload(force: true) }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Clear filter")
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                            .help("Apply the current filter query (or press Return)")
                         }
                         Menu {
                             ForEach(filterSuggestions, id: \.self) { q in
@@ -243,21 +295,63 @@ struct Dashboard: View {
                             }
                             Divider()
                             Button("Save filter") { model.save() }
+                                .disabled(model.filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         } label: {
-                            Image(systemName: "line.3.horizontal.decrease.circle")
+                            Label("Presets", systemImage: "line.3.horizontal.decrease.circle")
+                                .font(.caption.weight(.medium))
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
+                        .help("Filter suggestions and save current filter")
                         .accessibilityLabel("Filter suggestions and saved filters")
+
+                        HelpPopoverButton(
+                            title: "Filter Query Syntax",
+                            message: "Filter exchanges with field, operator, and value clauses joined by `and`. Press Return or click Apply to run.",
+                            tip: "Examples: host == api.anthropic.com · response.status >= 400 · privacy.category == fingerprinting · duration > 500ms · app == \"Claude Code\" and method == POST"
+                        )
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.top, 8)
+                .padding(.vertical, 10)
+                .background(.bar)
+
+                Divider()
+
+                if model.paused {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pause.circle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Live feed frozen — recording continues in background")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        Button("Resume") {
+                            model.paused = false
+                            Task { await model.reload(force: true) }
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                        .help("Resume live updates in the traffic views")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75)
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                }
 
                 // Active Center View Mode (with optional resizable bottom Scoped Terminal drawer)
                 Group {
                     if model.viewMode == .terminal {
-                        ScopedTerminalView(model: model, terminal: model.terminal)
+                        ScopedTerminalView(
+                            model: model,
+                            terminal: model.terminal,
+                            onStartRecording: openRecordSetup
+                        )
                     } else if model.showTerminalDrawer {
                         VSplitView {
                             activePrimaryCenterView
@@ -272,7 +366,8 @@ struct Dashboard: View {
                                 },
                                 onClose: {
                                     model.showTerminalDrawer = false
-                                }
+                                },
+                                onStartRecording: openRecordSetup
                             )
                             .frame(minHeight: 150, idealHeight: 210, maxHeight: 380)
                         }
@@ -284,13 +379,28 @@ struct Dashboard: View {
 
                 Divider()
 
-                // Bottom Status & Scoped Launch Bar
+                // Bottom Status & Scoped Launch Bar (.bar chrome footer)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Circle().fill(model.running ? Color.red : Color.secondary).frame(width: 8, height: 8)
-                        Text(model.running ? "127.0.0.1:\(model.port)" : "Idle")
-                            .monospacedDigit()
-                            .fixedSize()
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(model.running ? Color.red : Color.secondary.opacity(0.6))
+                                .frame(width: 7, height: 7)
+                            Text(model.running ? "127.0.0.1:\(model.port)" : "Idle")
+                                .font(.caption.weight(.medium))
+                                .monospacedDigit()
+                                .fixedSize()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            (model.running ? Color.red : Color.secondary).opacity(0.12),
+                            in: Capsule()
+                        )
+                        .help(model.running
+                              ? "Local loopback proxy listening on 127.0.0.1:\(model.port)"
+                              : "Proxy is idle — press ⌘R to start recording")
+
                         if let expiry = model.expires {
                             TimelineView(.periodic(from: .now, by: 30)) { context in
                                 let status = CertificateExpiryStatus.evaluate(expires: expiry, now: context.date)
@@ -303,6 +413,7 @@ struct Dashboard: View {
                                 Text(prefix + expiry.formatted(date: .abbreviated, time: .shortened))
                                     .foregroundStyle(color)
                                     .fixedSize()
+                                    .help("Ephemeral 24-hour inspection certificate expiry (stored in memory/Application Support only, never in Keychain)")
                             }
                         }
                         Text(model.message)
@@ -312,31 +423,42 @@ struct Dashboard: View {
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         Text("\(model.visibleRows.count) / \(max(model.effectiveStats.records, model.visibleRows.count))")
-                            .monospacedDigit()
+                            .font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.quaternary.opacity(0.55), in: Capsule())
                             .fixedSize()
+                            .help("Shown exchanges matching current filters out of recorded exchanges")
                     }
                     if model.running || model.rootURL != nil {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             if let url = model.rootURL {
                                 Button("Show Certificate", systemImage: "doc.text") {
                                     NSWorkspace.shared.activateFileViewerSelecting([url])
                                 }
                                 .controlSize(.small)
                                 .fixedSize()
+                                .help("Reveal the temporary session certificate PEM in Finder (for env vars only — do not install in Keychain)")
                             }
                             if model.running {
+                                if model.rootURL != nil {
+                                    Divider()
+                                        .frame(height: 14)
+                                        .padding(.horizontal, 2)
+                                }
                                 Button(copiedCommand ? "Copied Command" : "Copy Launch Command", systemImage: copiedCommand ? "checkmark" : "doc.on.doc") {
-                                    ScopedLauncher.copyToPasteboard(model.scopedLaunchCommand)
-                                    copiedCommand = true
+                                    copyScopedLaunchCommand()
                                 }
                                 .controlSize(.small)
                                 .fixedSize()
+                                .help("Copy the scoped proxy environment variables and launch command to the clipboard")
                                 Button("Run in Scoped Terminal", systemImage: "terminal") {
                                     model.runInScopedTerminal()
                                 }
                                 .controlSize(.small)
                                 .fixedSize()
+                                .help("Launch the target inside Torwächter's built-in console drawer")
                                 Button("Terminal.app", systemImage: "arrow.up.forward.app") {
                                     let command = model.scopedLaunchCommand
                                     Task {
@@ -352,47 +474,42 @@ struct Dashboard: View {
                             Spacer()
                         }
                     }
-                }
-                .font(.caption)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
 
-                if let expiry = model.expires {
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        if let status = CertificateExpiryStatus.evaluate(expires: expiry, now: context.date),
-                           let warning = status.warningMessage {
-                            Label(
-                                warning,
-                                systemImage: status.isExpired ? "exclamationmark.shield.fill" : "clock.badge.exclamationmark"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(status.isExpired ? .red : .orange)
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 6)
-                            .textSelection(.enabled)
+                    if let expiry = model.expires {
+                        TimelineView(.periodic(from: .now, by: 30)) { context in
+                            if let status = CertificateExpiryStatus.evaluate(expires: expiry, now: context.date),
+                               let warning = status.warningMessage {
+                                Label(
+                                    warning,
+                                    systemImage: status.isExpired ? "exclamationmark.shield.fill" : "clock.badge.exclamationmark"
+                                )
+                                .font(.caption)
+                                .foregroundStyle(status.isExpired ? .red : .orange)
+                                .textSelection(.enabled)
+                            }
                         }
                     }
-                }
-                if model.lostRecords > 0 {
-                    Label(
-                        "Recording incomplete: \(model.lostRecords) \(model.lostRecords == 1 ? "exchange" : "exchanges") could not be saved.",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-                    .textSelection(.enabled)
-                }
-                if !model.error.isEmpty {
-                    Text(model.error)
+                    if model.lostRecords > 0 {
+                        Label(
+                            "Recording incomplete: \(model.lostRecords) \(model.lostRecords == 1 ? "exchange" : "exchanges") could not be saved.",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
                         .font(.caption)
+                        .monospacedDigit()
                         .foregroundStyle(.red)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 6)
                         .textSelection(.enabled)
+                    }
+                    if !model.error.isEmpty {
+                        Text(model.error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                    }
                 }
+                .font(.caption)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.bar)
             }
             .navigationSplitViewColumnWidth(min: 520, ideal: 680)
         } detail: {
@@ -400,19 +517,37 @@ struct Dashboard: View {
                 .navigationSplitViewColumnWidth(min: 320, ideal: 420)
         }
         .toolbar {
-            Button(model.running ? "Stop" : "Record", systemImage: model.running ? "stop.fill" : "record.circle") {
+            Button {
                 if model.running {
                     model.stop()
                 } else {
                     openRecordSetup()
                 }
-            }.keyboardShortcut("r")
-            Button(model.paused ? "Resume display" : "Pause display", systemImage: model.paused ? "play" : "pause") {
-                model.paused.toggle()
+            } label: {
+                Label(model.running ? "Stop" : "Record", systemImage: model.running ? "stop.fill" : "record.circle")
+                    .foregroundStyle(model.running ? Color.red : Color.primary)
             }
-            Button("Audit and compare", systemImage: "chart.bar.doc.horizontal") { openWindow(id: "reports") }
+            .tint(model.running ? .red : nil)
+            .keyboardShortcut("r")
+            .help(model.running ? "Stop the local recording proxy (⌘R)" : "Configure and start a local recording session (⌘R)")
+
+            Button(model.paused ? "Resume feed" : "Freeze feed", systemImage: model.paused ? "play.fill" : "pause") {
+                model.paused.toggle()
+                if !model.paused {
+                    Task { await model.reload(force: true) }
+                }
+            }
+            .disabled(!model.running && model.rows.isEmpty)
+            .help(model.paused
+                  ? "Resume live updates in the traffic views"
+                  : "Freeze the display while recording continues in the background")
+
+            Button("Reports & Export", systemImage: "chart.bar.doc.horizontal") { openWindow(id: "reports") }
+                .help("Open session audit, diff comparison, and sanitized export tools")
+
             Button("Connection monitor", systemImage: "shield") { openWindow(id: "monitor") }
-                .help("Open Connection monitor (Network Extension)")
+                .help("Open passive Network Extension connection monitor (metadata only, no payload capture)")
+
             Button(
                 model.showTerminalDrawer ? "Hide Terminal Drawer" : "Terminal Drawer",
                 systemImage: "rectangle.bottomthird.inset.filled"
@@ -425,8 +560,11 @@ struct Dashboard: View {
                 }
             }
             .keyboardShortcut("j")
-            .help("Toggle split Scoped Terminal drawer underneath the active view (⌘J)")
-            Button("Detach inspector", systemImage: "macwindow.on.rectangle") { openWindow(id: "detail") }
+            .help("Toggle the built-in Scoped Terminal drawer beneath the active view (⌘J)")
+
+            Button("Pop Out Inspector", systemImage: "macwindow.on.rectangle") { openWindow(id: "detail") }
+                .help("Open the selected exchange inspector in a separate window")
+
             Button(
                 colorScheme == .dark ? "Light theme" : "Dark theme",
                 systemImage: colorScheme == .dark ? "sun.max" : "moon"
@@ -438,6 +576,18 @@ struct Dashboard: View {
         }
         .sheet(isPresented: $setup) {
             RecordSetupSheet(model: model, isPresented: $setup)
+        }
+        .onAppear {
+            if model.requestRecordSetup {
+                model.requestRecordSetup = false
+                openRecordSetup()
+            }
+        }
+        .onChange(of: model.requestRecordSetup) { _, requested in
+            if requested {
+                model.requestRecordSetup = false
+                openRecordSetup()
+            }
         }
         .task {
             while !Task.isCancelled {
@@ -451,15 +601,32 @@ struct Dashboard: View {
     private var activePrimaryCenterView: some View {
         switch model.viewMode {
         case .visualize:
-            VisualizeView(model: model) {
-                openRecordSetup()
-            }
+            VisualizeView(model: model, onStartRecording: openRecordSetup)
         case .exchanges:
-            ExchangesTableView(model: model)
+            ExchangesTableView(
+                model: model,
+                onStartRecording: openRecordSetup,
+                onCopyCommand: copyScopedLaunchCommand
+            )
         case .compare:
-            CompareView(model: model)
+            CompareView(model: model, onStartRecording: openRecordSetup)
         case .terminal:
-            ScopedTerminalView(model: model, terminal: model.terminal)
+            ScopedTerminalView(
+                model: model,
+                terminal: model.terminal,
+                onStartRecording: openRecordSetup
+            )
+        }
+    }
+
+    private func copyScopedLaunchCommand() {
+        ScopedLauncher.copyToPasteboard(model.scopedLaunchCommand)
+        copiedCommand = true
+        copyCommandResetTask?.cancel()
+        copyCommandResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            copiedCommand = false
         }
     }
 
@@ -470,6 +637,7 @@ struct Dashboard: View {
             model.loadProfile(for: model.appLabel)
         }
         copiedCommand = false
+        copyCommandResetTask?.cancel()
         setup = true
     }
 }
@@ -478,44 +646,103 @@ struct Dashboard: View {
 
 private struct ExchangesTableView: View {
     @ObservedObject var model: Recorder
+    var onStartRecording: () -> Void
+    var onCopyCommand: () -> Void
+
+    private var hasActiveFilterOrScope: Bool {
+        !model.filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || model.selectedApp != nil
+            || model.session != nil
+    }
 
     var body: some View {
-        Table(model.visibleRows, selection: $model.selected) {
-            TableColumn("Method", value: \.method).width(68)
-            TableColumn("App") { r in
-                Text(r.client?.app ?? "—")
-                    .font(.caption)
-                    .foregroundStyle(r.client == nil ? .secondary : .primary)
-                    .lineLimit(1)
-            }.width(min: 80, ideal: 105)
-            TableColumn("Destination") { r in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(r.host).fontWeight(.medium).lineLimit(1)
-                        if !r.findings.isEmpty {
-                            CategoryBadge(category: r.primaryCategory)
+        if model.visibleRows.isEmpty {
+            Group {
+                if hasActiveFilterOrScope {
+                    ContentUnavailableView {
+                        Label("No matching exchanges", systemImage: "line.3.horizontal.decrease.circle")
+                    } description: {
+                        Text("No recorded exchanges match your active filter or sidebar scope.")
+                    } actions: {
+                        Button("Clear Filter & Scope") {
+                            model.filter = ""
+                            model.selectedApp = nil
+                            model.session = nil
+                            Task { await model.reload(force: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else if model.running {
+                    ContentUnavailableView {
+                        Label("Listening on 127.0.0.1:\(model.port) — Waiting for traffic", systemImage: "antenna.radiowaves.left.and.right")
+                    } description: {
+                        Text("Launch your target process with Torwächter's scoped proxy settings to begin capturing exchanges.")
+                    } actions: {
+                        Button("Run in Scoped Terminal", systemImage: "terminal") {
+                            model.runInScopedTerminal()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Copy Launch Command", systemImage: "doc.on.doc") {
+                            onCopyCommand()
                         }
                     }
-                    Text(r.path.isEmpty ? r.coverage : r.path)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                } else {
+                    ContentUnavailableView {
+                        Label("No recorded exchanges yet", systemImage: "list.bullet.rectangle")
+                    } description: {
+                        Text("Start a local loopback recording session to inspect HTTP/HTTPS exchanges from apps you choose.")
+                    } actions: {
+                        Button("Record Local Session…", systemImage: "record.circle") {
+                            onStartRecording()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
             }
-            TableColumn("↑ / ↓") { r in
-                Text("\(ByteFormatter.format(r.requestBytes)) / \(ByteFormatter.format(r.responseBytes))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }.width(min: 100, ideal: 125)
-            TableColumn("Status") { r in
-                Text(r.status == 0 ? "—" : String(r.status))
-                    .foregroundStyle(r.status >= 400 || r.visibilityTier == .tlsFailed || r.visibilityTier == .tunnelError ? Color.red : Color.primary)
-                    .monospacedDigit()
-            }.width(52)
-            TableColumn("Time") { r in
-                Text("\(r.duration) ms").monospacedDigit()
-            }.width(72)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        } else {
+            Table(model.visibleRows, selection: $model.selected) {
+                TableColumn("Method") { r in
+                    HTTPMethodBadge(method: r.method)
+                }.width(min: 66, ideal: 78)
+                TableColumn("App") { r in
+                    Text(r.client?.app ?? "—")
+                        .font(.caption)
+                        .foregroundStyle(r.client == nil ? .secondary : .primary)
+                        .lineLimit(1)
+                }.width(min: 80, ideal: 105)
+                TableColumn("Destination") { r in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(r.host).fontWeight(.medium).lineLimit(1)
+                            if !r.findings.isEmpty {
+                                CategoryBadge(category: r.primaryCategory)
+                            }
+                        }
+                        Text(r.path.isEmpty ? r.coverage : r.path)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                TableColumn("↑ / ↓") { r in
+                    Text("\(ByteFormatter.format(r.requestBytes)) / \(ByteFormatter.format(r.responseBytes))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .help("Outbound request bytes / Inbound response bytes")
+                }.width(min: 100, ideal: 125)
+                TableColumn("Status") { r in
+                    Text(r.status == 0 ? "—" : String(r.status))
+                        .foregroundStyle(r.status >= 400 || r.visibilityTier == .tlsFailed || r.visibilityTier == .tunnelError ? Color.red : Color.primary)
+                        .monospacedDigit()
+                        .help(r.status == 0 ? r.visibilityTier.explanation : "HTTP status \(r.status)")
+                }.width(52)
+                TableColumn("Time") { r in
+                    Text("\(r.duration) ms").monospacedDigit()
+                }.width(72)
+            }
         }
     }
 }
@@ -544,6 +771,7 @@ private struct SidebarRowButton: View {
                         .padding(.vertical, 1)
                         .background(Color.orange.opacity(0.2), in: Capsule())
                         .foregroundStyle(.orange)
+                        .help("\(findingCount) privacy or telemetry \(findingCount == 1 ? "finding" : "findings") detected for this app")
                 }
                 if let trailingText {
                     Text(trailingText)
@@ -581,6 +809,7 @@ private struct ActiveScopeChip: View {
         .padding(.vertical, 3)
         .background(Color.accentColor.opacity(0.15), in: Capsule())
         .foregroundStyle(Color.accentColor)
+        .help("Active scope: \(label). Click × to clear.")
     }
 }
 

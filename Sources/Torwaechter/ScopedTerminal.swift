@@ -237,35 +237,57 @@ struct ScopedTerminalView: View {
     var compact: Bool = false
     var onExpandToTab: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
+    var onStartRecording: (() -> Void)? = nil
     @State private var inputLine = ""
     @State private var copiedOutput = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     private var activeCommand: String {
-        if !terminal.lastCommand.isEmpty { return terminal.lastCommand }
+        if terminal.isRunning && !terminal.lastCommand.isEmpty {
+            return terminal.lastCommand
+        }
         return model.scopedLaunchCommand
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            // Controls Header
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(terminal.isRunning ? Color.green : (terminal.exitCode == 0 ? Color.secondary : (terminal.exitCode != nil ? Color.orange : Color.secondary)))
-                    .frame(width: 8, height: 8)
+    private var statusAccent: Color {
+        if terminal.isRunning { return .green }
+        if let code = terminal.exitCode, code != 0 { return .orange }
+        return .secondary
+    }
 
-                if terminal.isRunning, let pid = terminal.childPID {
-                    Text(compact ? "Scoped Terminal · PID \(pid)" : "Running (PID \(pid))")
-                        .font(.caption.bold())
+    private var statusLabel: String {
+        if terminal.isRunning, let pid = terminal.childPID {
+            return compact ? "Scoped Terminal · PID \(pid)" : "Running · PID \(pid)"
+        }
+        if let code = terminal.exitCode {
+            return compact ? "Scoped Terminal · Exited (\(code))" : "Exited (\(code))"
+        }
+        return "Scoped Terminal"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Controls Header (.bar surface + refined status pill)
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusAccent)
+                        .frame(width: 7, height: 7)
+                    Text(statusLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(terminal.isRunning || (terminal.exitCode != nil && terminal.exitCode != 0) ? statusAccent : Color.secondary)
                         .monospacedDigit()
-                } else if let code = terminal.exitCode {
-                    Text(compact ? "Scoped Terminal · Exited (\(code))" : "Exited (\(code))")
-                        .font(.caption.bold())
-                        .foregroundStyle(code == 0 ? Color.secondary : Color.orange)
-                } else {
-                    Text("Scoped Terminal")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(statusAccent.opacity(0.12), in: Capsule())
+                .overlay(Capsule().strokeBorder(statusAccent.opacity(0.24), lineWidth: 0.75))
+
+                HelpPopoverButton(
+                    title: "Scoped Console vs. Terminal.app",
+                    message: "The built-in Scoped Console streams stdout/stderr logs and supports line-by-line standard input side-by-side with live traffic charts. ANSI escape codes are stripped for readability.",
+                    tip: "For full-screen interactive TUIs (such as Claude Code), use External Terminal to launch the exact same scoped command in macOS Terminal.app."
+                )
 
                 Spacer()
 
@@ -274,10 +296,13 @@ struct ScopedTerminalView: View {
                         terminal.sendInterrupt()
                     }
                     .controlSize(.small)
-                    Button("Stop", systemImage: "stop.fill") {
+                    .help("Send interrupt signal (SIGINT) to the running scoped process")
+
+                    Button("Stop Process", systemImage: "stop.fill") {
                         terminal.stop()
                     }
                     .controlSize(.small)
+                    .help("Terminate the scoped child process (keeps the recording proxy running)")
                 } else {
                     Button(compact ? "Run" : "Run Scoped Command", systemImage: "play.fill") {
                         model.runInScopedTerminal()
@@ -291,29 +316,43 @@ struct ScopedTerminalView: View {
                 Button(copiedOutput ? "Copied" : (compact ? "Copy" : "Copy Output"), systemImage: copiedOutput ? "checkmark" : "doc.on.doc") {
                     terminal.copyOutput()
                     copiedOutput = true
+                    copyResetTask?.cancel()
+                    copyResetTask = Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
+                        copiedOutput = false
+                    }
                 }
                 .controlSize(.small)
                 .disabled(terminal.output.isEmpty)
+                .help("Copy all captured console output to the clipboard")
 
                 Button("Clear", systemImage: "trash") {
                     terminal.clear()
                     copiedOutput = false
+                    copyResetTask?.cancel()
                 }
                 .controlSize(.small)
                 .disabled(terminal.output.isEmpty)
+                .help("Clear the console buffer (does not affect recorded traffic)")
 
-                if !compact {
-                    Button("External Terminal", systemImage: "arrow.up.forward.app") {
-                        let command = model.scopedLaunchCommand
-                        Task {
-                            if let err = await ScopedLauncher.openScopedTerminal(command: command) {
-                                terminal.launchError = err
-                            }
-                        }
+                if compact {
+                    Button {
+                        openInExternalTerminal()
+                    } label: {
+                        Image(systemName: "arrow.up.forward.app")
                     }
                     .controlSize(.small)
                     .disabled(!model.running)
-                    .help("Open in macOS Terminal.app (best for full-screen interactive TUIs).")
+                    .help("Open in macOS Terminal.app (best for full-screen interactive TUIs)")
+                    .accessibilityLabel("Open in External Terminal")
+                } else {
+                    Button("External Terminal", systemImage: "arrow.up.forward.app") {
+                        openInExternalTerminal()
+                    }
+                    .controlSize(.small)
+                    .disabled(!model.running)
+                    .help("Open in macOS Terminal.app (best for full-screen interactive TUIs)")
                 }
 
                 if let onExpandToTab {
@@ -340,78 +379,115 @@ struct ScopedTerminalView: View {
                     .accessibilityLabel("Hide terminal drawer")
                 }
             }
+            .padding(.horizontal, compact ? 12 : 14)
+            .padding(.vertical, compact ? 7 : 9)
+            .background(.bar)
 
-            // Command preview strip (full tab only, keeps drawer compact)
-            if !compact {
-                Text(activeCommand)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
-                    )
-            }
+            Divider()
 
-            if !terminal.launchError.isEmpty {
-                Text(terminal.launchError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
+            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+                // Command preview strip (full tab only, keeps drawer compact)
+                if !compact {
+                    Text(activeCommand)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                        )
+                }
 
-            // Live Scrollable Console Output
-            ScrollViewReader { proxy in
-                ScrollView([.vertical, .horizontal]) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if terminal.output.isEmpty {
-                            Text(model.running
-                                 ? "Click \"Run Scoped Command\" above to launch the configured target and stream its stdout/stderr here."
-                                 : "Start recording first, then launch a scoped process here to inspect its live output alongside traffic charts.")
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                if !terminal.launchError.isEmpty {
+                    Text(terminal.launchError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                // Live Scrollable Console Output
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical, .horizontal]) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if terminal.output.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(model.running
+                                         ? (compact
+                                            ? "Click \"Run\" above to launch the configured target and stream its stdout/stderr here."
+                                            : "Click \"Run Scoped Command\" above to launch the configured target and stream its stdout/stderr here.")
+                                         : "Start recording first, then launch a scoped process here to inspect its live output alongside traffic charts.")
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    if !model.running, let onStartRecording {
+                                        Button("Start Recording…", systemImage: "record.circle") {
+                                            onStartRecording()
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .help("Configure and start a local recording session")
+                                    }
+                                }
                                 .padding(12)
-                        } else {
-                            Text(terminal.output)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
+                            } else {
+                                Text(terminal.output)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                            }
+                            Color.clear
+                                .frame(height: 1)
+                                .id("terminal-bottom")
                         }
-                        Color.clear
-                            .frame(height: 1)
-                            .id("terminal-bottom")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        Color(nsColor: .textBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.11), lineWidth: 1)
+                    )
+                    .onChange(of: terminal.output.count) { _, _ in
+                        proxy.scrollTo("terminal-bottom", anchor: .bottom)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(.separator.opacity(0.75), lineWidth: 0.75)
-                )
-                .onChange(of: terminal.output.count) { _, _ in
-                    proxy.scrollTo("terminal-bottom", anchor: .bottom)
+
+                // Interactive stdin input bar
+                HStack(spacing: 8) {
+                    TextField("Send input to scoped process…", text: $inputLine)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                        .disabled(!terminal.isRunning)
+                        .onSubmit { submitInput() }
+                        .help("Send a line of text to the running process's standard input")
+                    Button("Send") { submitInput() }
+                        .controlSize(.small)
+                        .disabled(!terminal.isRunning)
+                        .help("Send a line of text to the running process's standard input")
                 }
             }
+            .padding(.horizontal, compact ? 12 : 14)
+            .padding(.vertical, compact ? 8 : 10)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
 
-            // Interactive stdin input bar
-            HStack(spacing: 8) {
-                TextField("Send input to scoped process…", text: $inputLine)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.caption, design: .monospaced))
-                    .disabled(!terminal.isRunning)
-                    .onSubmit { submitInput() }
-                Button("Send") { submitInput() }
-                    .controlSize(.small)
-                    .disabled(!terminal.isRunning)
+    private func openInExternalTerminal() {
+        let command = model.scopedLaunchCommand
+        Task {
+            if let err = await ScopedLauncher.openScopedTerminal(command: command) {
+                terminal.launchError = err
             }
         }
-        .padding(.horizontal, compact ? 12 : 14)
-        .padding(.vertical, compact ? 8 : 10)
     }
 
     private func submitInput() {

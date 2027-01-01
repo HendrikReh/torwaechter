@@ -38,8 +38,8 @@ enum CertMode: String, CaseIterable, Sendable, Identifiable {
 
     var title: String {
         switch self {
-        case .ca: "Session CA (--ca-out)"
-        case .leaf: "Direct Leaf (--leaf-out)"
+        case .ca: "Session CA"
+        case .leaf: "Direct Leaf"
         }
     }
 
@@ -53,9 +53,26 @@ enum CertMode: String, CaseIterable, Sendable, Identifiable {
     var subtitle: String {
         switch self {
         case .ca:
-            "Exports an ephemeral session CA PEM for NODE_EXTRA_CA_CERTS / SSL_CERT_FILE (best for Node/CLI tools like Claude Code)."
+            "Exports an ephemeral session CA PEM (--ca-out) for NODE_EXTRA_CA_CERTS / SSL_CERT_FILE — best for CLI, Node, and Python tools like Claude Code."
         case .leaf:
-            "Exports a self-signed non-CA leaf server cert for direct trust (best for Electron/Chromium apps like Claude for Mac)."
+            "Exports a self-signed non-CA leaf server cert (--leaf-out) for direct trust — best for Electron/Chromium apps like Claude for Mac."
+        }
+    }
+}
+
+enum CaptureProfileHelp {
+    static func summary(for profile: String) -> String {
+        switch profile {
+        case "metadata":
+            "Records hosts, timings, status codes, and byte totals only — no headers or payload bodies."
+        case "audit":
+            "Recommended: records safe request/response metadata and privacy findings while redacting secrets and tokens."
+        case "developer":
+            "Retains broader headers and structured JSON bodies for debugging (sensitive credentials still redacted)."
+        case "custom":
+            "Retains only the exact comma-separated field names you allowlist below."
+        default:
+            "Controls how much request/response detail Torwächter keeps locally."
         }
     }
 }

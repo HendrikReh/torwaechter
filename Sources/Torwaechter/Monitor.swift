@@ -1,3 +1,4 @@
+import AppKit
 import FlowPolicy
 import SwiftUI
 import Security
@@ -8,26 +9,92 @@ import Security
     static let identifier = "de.hendrikreh.torwaechter.flow"
     @Published var scopes:[Scope] = []
     @Published var info = "Select each signed app or helper explicitly."
+    @Published var isActive = false
     private var manager: NETransparentProxyManager?
+    /// Returns the selected URL plus any nested helper `.app` bundles inside a `.app` bundle
+    /// (such as Electron/Chromium network helpers under `Contents/Frameworks` or `Contents/Helpers`).
+    nonisolated static func bundleAndHelperURLs(for url: URL) -> [URL] {
+        var targets = [url]
+        guard url.pathExtension.lowercased() == "app" else { return targets }
+        let fm = FileManager.default
+        let searchRoots = [
+            url.appending(path: "Contents/Frameworks"),
+            url.appending(path: "Contents/Helpers"),
+            url.appending(path: "Contents/Library/LoginItems")
+        ]
+        var seenPaths: Set<String> = [url.standardizedFileURL.path]
+        for root in searchRoots where fm.fileExists(atPath: root.path) {
+            guard let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for case let item as URL in enumerator {
+                let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if values?.isSymbolicLink == true {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                if values?.isDirectory == true && item.pathExtension.lowercased() == "app" {
+                    let canonical = item.standardizedFileURL.path
+                    if seenPaths.insert(canonical).inserted {
+                        targets.append(item)
+                    }
+                    enumerator.skipDescendants()
+                }
+            }
+        }
+        return targets
+    }
+
+    private func verifiedScope(for url: URL) -> Scope? {
+        var code: SecStaticCode?
+        var details: CFDictionary?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &details) == errSecSuccess,
+              let dict = details as? [String: Any],
+              let id = dict[kSecCodeInfoIdentifier as String] as? String,
+              let hash = dict[kSecCodeInfoUnique as String] as? Data,
+              !hash.isEmpty && !id.isEmpty else {
+            return nil
+        }
+        return Scope(signingID: id, digest: hash, uid: getuid())
+    }
+
     func select() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.application,.executable]
+        panel.allowedContentTypes = [.application, .executable]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            var code: SecStaticCode?
-            var details: CFDictionary?
-            guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
-                  SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
-                  SecCodeCopySigningInformation(code,SecCSFlags(rawValue:kSecCSSigningInformation),&details) == errSecSuccess,
-                  let dict = details as? [String:Any],
-                  let id = dict[kSecCodeInfoIdentifier as String] as? String,
-                  let hash = dict[kSecCodeInfoUnique as String] as? Data,
-                  !hash.isEmpty && !id.isEmpty else {
-                info = "Could not verify \(url.lastPathComponent)"
-                continue
+        var added = 0
+        var unverified: [String] = []
+        for selectedURL in panel.urls {
+            let candidates = Self.bundleAndHelperURLs(for: selectedURL)
+            var matchedPrimary = false
+            for (index, candidate) in candidates.enumerated() {
+                guard let scope = verifiedScope(for: candidate) else {
+                    if index == 0 { unverified.append(candidate.lastPathComponent) }
+                    continue
+                }
+                if index == 0 { matchedPrimary = true }
+                let duplicate = scopes.contains {
+                    $0.signingID == scope.signingID && $0.digest == scope.digest && $0.uid == scope.uid
+                }
+                if !duplicate {
+                    scopes.append(scope)
+                    added += 1
+                }
             }
-            scopes.append(Scope(signingID:id,digest:hash,uid:getuid()))
+            if !matchedPrimary && !unverified.contains(selectedURL.lastPathComponent) {
+                unverified.append(selectedURL.lastPathComponent)
+            }
+        }
+        if !unverified.isEmpty {
+            info = "Could not verify \(unverified.joined(separator: ", "))"
+        } else if added > 0 {
+            let ids = Array(Set(scopes.map(\.signingID))).sorted().joined(separator: ", ")
+            info = "Selected \(scopes.count) signed binaries (\(ids)). Click Start to apply."
         }
     }
     func activate(removing: Bool = false) {
@@ -52,13 +119,20 @@ import Security
                 existing?.connection.stopVPNTunnel()
                 try await existing?.removeFromPreferences()
                 manager=nil
+                isActive=false
                 info="Stopped and removed monitoring configuration."
                 return
             }
             guard !scopes.isEmpty else { return }
             let m = existing ?? NETransparentProxyManager()
-            m.connection.stopVPNTunnel()
-            let proto=NETunnelProviderProtocol()
+            if m.connection.status != .disconnected && m.connection.status != .invalid {
+                m.connection.stopVPNTunnel()
+                let deadline = Date().addingTimeInterval(3)
+                while m.connection.status != .disconnected && Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier=Self.identifier
             proto.serverAddress="127.0.0.1"
             proto.providerConfiguration=["scope":try JSONEncoder().encode(scopes)]
@@ -69,43 +143,258 @@ import Security
             try await m.loadFromPreferences()
             try m.connection.startVPNTunnel()
             manager=m
+            isActive=true
             info="Starting. Refresh to see observed connections."
         } catch { info=error.localizedDescription }
     }
-    func refresh() {
-        guard let session=manager?.connection as? NETunnelProviderSession else { return }
-        do {
-            try session.sendProviderMessage(Data("read".utf8)) { [weak self] data in
-                Task { @MainActor in self?.info = data.map { String(decoding:$0,as:UTF8.self) } ?? "No response" }
-            }
-        } catch { info=error.localizedDescription }
+    func syncStatus() async {
+        if let existing = try? await NETransparentProxyManager.loadAllFromPreferences().first(where: {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.identifier
+        }) {
+            manager = existing
+            let status = existing.connection.status
+            isActive = (status == .connected || status == .connecting || status == .reasserting)
+        } else {
+            isActive = false
+        }
     }
-    func stop() { manager?.connection.stopVPNTunnel() }
+    func refresh() {
+        Task { [weak self] in
+            guard let self else { return }
+            if manager == nil {
+                manager = try? await NETransparentProxyManager.loadAllFromPreferences().first {
+                    ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Self.identifier
+                }
+            }
+            guard let session = manager?.connection as? NETunnelProviderSession else {
+                isActive = false
+                info = "Not running. Select apps and click Start first."
+                return
+            }
+            do {
+                try session.sendProviderMessage(Data("read".utf8)) { [weak self] data in
+                    Task { @MainActor in
+                        self?.isActive = true
+                        self?.info = data.map { String(decoding: $0, as: UTF8.self) } ?? "No response"
+                    }
+                }
+            } catch { info = error.localizedDescription }
+        }
+    }
+    func stop() {
+        manager?.connection.stopVPNTunnel()
+        isActive = false
+    }
 }
 
 struct MonitoringView: View {
     @ObservedObject var monitor: Monitor
-    private var available: Bool { FileManager.default.fileExists(atPath:Bundle.main.bundleURL.appending(path:"Contents/Library/SystemExtensions/"+Monitor.identifier+".systemextension").path) }
+    @Environment(\.openWindow) private var openWindow
+
+    private var available: Bool {
+        FileManager.default.fileExists(
+            atPath: Bundle.main.bundleURL
+                .appending(path: "Contents/Library/SystemExtensions/" + Monitor.identifier + ".systemextension")
+                .path
+        )
+    }
+
+    private var groupedSigningIDs: [(id: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for scope in monitor.scopes {
+            counts[scope.signingID, default: 0] += 1
+        }
+        return counts.keys.sorted().map { ($0, counts[$0] ?? 1) }
+    }
+
     var body: some View {
-        VStack(alignment:.leading,spacing:14) {
-            Text("Connection monitor").font(.title2.bold())
-            Text("Records new connections in memory for selected builds and this user. No payload capture. Reselect after updates.")
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text("Connection monitor")
+                        .font(.title2.bold())
+                    HelpPopoverButton(
+                        title: "Connection Monitor vs. Explicit Proxy",
+                        message: "Connection Monitor uses an optional macOS Network Extension to passively observe new outbound connections in memory for signed apps you choose — without decrypting payloads. For full HTTP/HTTPS payload inspection, use Record in the Traffic window.",
+                        tip: "Requires a developer-signed build with a provisioned System Extension. Reselect apps after updates because code signatures change."
+                    )
+                }
+                Text("Records new connections in memory for selected builds and this user. No payload capture. Reselect after updates.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
             if !available {
-                Text("This local build does not include a provisioned Network Extension. Use Record in the traffic window for explicit proxy inspection.").foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.blue)
+                        .font(.title3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Network Extension not provisioned in this local build")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Use Record in the Traffic window for explicit loopback proxy inspection.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Open Traffic Window") {
+                        openWindow(id: "traffic")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help("Switch to the Traffic window to record with the explicit loopback proxy")
+                }
+                .torwaechterCard(tint: .blue, cornerRadius: 12, padding: 12)
             }
-            HStack {
-                Button("Activate extension") { monitor.activate() }
-                Button("Deactivate") { monitor.activate(removing:true) }
-                Button("Select apps…") { monitor.select() }
-                Button("Clear selection") { monitor.scopes=[] }
+
+            VStack(alignment: .leading, spacing: 10) {
+                // Step 1: Install Extension
+                monitorStepCard(number: 1, title: "Install Extension") {
+                    HStack(spacing: 8) {
+                        Button("Activate extension") { monitor.activate() }
+                            .help("Install or enable Torwächter's Network Extension (may require approval in System Settings)")
+                        Button("Deactivate") { monitor.activate(removing: true) }
+                            .help("Uninstall Torwächter's Network Extension from macOS")
+                    }
+                }
+
+                // Step 2: Select Signed Apps
+                monitorStepCard(number: 2, title: "Select Signed Apps") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button("Select apps…") { monitor.select() }
+                                .help("Choose signed apps or helper binaries to observe by code signature")
+                            Button("Clear selection") { monitor.scopes = [] }
+                                .disabled(monitor.scopes.isEmpty)
+                                .help("Remove all selected apps from the monitoring scope")
+                        }
+
+                        if groupedSigningIDs.isEmpty {
+                            Text("No apps selected yet")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            MonitorChipWrapLayout(spacing: 6) {
+                                ForEach(groupedSigningIDs, id: \.id) { entry in
+                                    HStack(spacing: 4) {
+                                        Text(entry.count > 1 ? "\(entry.id) (\(entry.count))" : entry.id)
+                                            .font(.caption.monospaced())
+                                            .lineLimit(1)
+                                        Button {
+                                            monitor.scopes.removeAll { $0.signingID == entry.id }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.caption2)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Remove \(entry.id) from monitoring scope")
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step 3: Monitor Connections
+                monitorStepCard(number: 3, title: "Monitor Connections") {
+                    HStack(spacing: 8) {
+                        Button("Start") { Task { await monitor.configure(remove: false) } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(monitor.scopes.isEmpty)
+                            .help("Start passive in-memory connection metadata monitoring for the selected apps")
+                        Button("Refresh") { monitor.refresh() }
+                            .disabled(!monitor.isActive)
+                            .help("Fetch the latest observed connections from the running Network Extension")
+                        Button("Stop and remove") { Task { await monitor.configure(remove: true) } }
+                            .help("Stop monitoring and remove Torwächter's transparent proxy configuration from macOS")
+                    }
+                }
             }
-            Text(monitor.scopes.map(\.signingID).joined(separator:", ")).textSelection(.enabled)
-            HStack {
-                Button("Start") { Task { await monitor.configure(remove:false) } }.disabled(monitor.scopes.isEmpty)
-                Button("Refresh") { monitor.refresh() }
-                Button("Stop and remove") { Task { await monitor.configure(remove:true) } }
+            .disabled(!available)
+
+            ScrollView([.vertical, .horizontal]) {
+                Text(monitor.info)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
             }
-            ScrollView { Text(monitor.info).font(.system(.caption,design:.monospaced)).textSelection(.enabled) }
-        }.padding().frame(minWidth:640,minHeight:420).disabled(!available)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+            )
+        }
+        .padding()
+        .frame(minWidth: 640, minHeight: 480)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task {
+            if available {
+                await monitor.syncStatus()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func monitorStepCard<Content: View>(
+        number: Int,
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                TorwaechterStepBadge(number: number)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(cornerRadius: 12, padding: 12)
+    }
+}
+
+private struct MonitorChipWrapLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? 600
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }

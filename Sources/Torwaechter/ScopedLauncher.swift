@@ -187,11 +187,51 @@ struct RecordSetupSheet: View {
     @ObservedObject var model: Recorder
     @Binding var isPresented: Bool
     @State private var copied = false
+    @State private var savedFeedback = false
+    @State private var showAdvanced: Bool
+    @State private var copyResetTask: Task<Void, Never>?
+    @State private var saveResetTask: Task<Void, Never>?
+
+    init(model: Recorder, isPresented: Binding<Bool>) {
+        self.model = model
+        self._isPresented = isPresented
+        self._showAdvanced = State(initialValue: model.selectedPreset == .custom)
+    }
+
+    private var trimmedHosts: String {
+        model.hosts.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var inspectionHostCount: Int {
+        trimmedHosts
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .count
+    }
 
     private var previewCertPath: String? {
-        let trimmedHosts = model.hosts.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHosts.isEmpty else { return nil }
         return model.rootURL?.path ?? Engine.directory.appending(path: "<session-cert>.pem").path
+    }
+
+    private var canCopyLaunchCommand: Bool {
+        previewCertPath == nil || model.rootURL != nil
+    }
+
+    private var isCustomTargetMissing: Bool {
+        model.selectedPreset == .custom
+            && model.customTargetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var advancedSummaryCaption: String {
+        let trimmedPort = model.port.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayPort = trimmedPort.isEmpty ? "8877" : trimmedPort
+        if inspectionHostCount == 0 {
+            return "Port \(displayPort) · Encrypted tunnels only"
+        }
+        let hostUnit = inspectionHostCount == 1 ? "host" : "hosts"
+        return "Port \(displayPort) · Inspecting \(inspectionHostCount) \(hostUnit) (\(model.certMode.title))"
     }
 
     private var previewCommand: String {
@@ -207,132 +247,227 @@ struct RecordSetupSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-            Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Record a local session")
-                        .font(.title2.bold())
-                    Text("Only route clients you control. Torwächter binds to 127.0.0.1 and never modifies macOS system proxy settings or Keychain trust.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("Target preset") {
-                Picker("Client preset", selection: $model.selectedPreset) {
-                    ForEach(LaunchPresetKind.allCases) { preset in
-                        Label(preset.title, systemImage: preset.systemImage).tag(preset)
+                Section {
+                    HStack(alignment: .center, spacing: 12) {
+                        TorwaechterLogoMark(size: 38)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Record a local session")
+                                .font(.title2.bold())
+                            Text("Only route clients you control. Torwächter binds to 127.0.0.1 and never modifies macOS system proxy settings or Keychain trust.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: model.selectedPreset) { _, newPreset in
-                    model.applyPreset(newPreset)
+                    .padding(.vertical, 2)
                 }
 
-                if model.selectedPreset == .custom {
-                    HStack {
-                        TextField("App bundle or CLI binary", text: $model.customTargetPath, prompt: Text("/Applications/Example.app or curl"))
-                        Button("Pick App…") { pickTargetApplication() }
+                Section("Target preset") {
+                    Picker("Client preset", selection: $model.selectedPreset) {
+                        ForEach(LaunchPresetKind.allCases) { preset in
+                            Label(preset.title, systemImage: preset.systemImage).tag(preset)
+                        }
                     }
-                }
+                    .pickerStyle(.segmented)
+                    .onChange(of: model.selectedPreset) { _, newPreset in
+                        model.applyPreset(newPreset)
+                        showAdvanced = (newPreset == .custom)
+                    }
 
-                TextField("App label", text: $model.appLabel, prompt: Text("Optional app label for saved profile & bypass watcher"))
-                    .onChange(of: model.appLabel) { _, value in
-                        if model.selectedPreset == .custom {
-                            model.loadProfile(for: value)
+                    if model.selectedPreset == .custom {
+                        HStack {
+                            TextField("App bundle or CLI binary", text: $model.customTargetPath, prompt: Text("/Applications/Example.app or curl"))
+                            Button("Pick App…") { pickTargetApplication() }
+                                .help("Choose a macOS .app bundle or CLI executable to launch with scoped proxy settings")
                         }
                     }
 
-                if model.selectedPreset == .claudeDesktop {
-                    Label("Uses --leaf-out and --tunnel-without-user-agent api.anthropic.com. Launch only a separate test instance; never disturbs a running Claude for Mac.", systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+                    TextField("App label", text: $model.appLabel, prompt: Text("Optional app label for saved profile & bypass watcher"))
+                        .help("Friendly name used to save capture defaults and detect unproxied connections from this app")
+                        .onChange(of: model.appLabel) { _, value in
+                            if model.selectedPreset == .custom {
+                                model.loadProfile(for: value)
+                            }
+                        }
 
-            Section("Proxy & capture policy") {
-                HStack {
-                    TextField("Loopback port", text: $model.port)
+                    if model.selectedPreset == .claudeDesktop {
+                        Label("Uses Direct Leaf certificate trust and bypasses inspection on api.anthropic.com requests without a User-Agent. Launch a separate test instance; never disturbs a running Claude for Mac.", systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
                     Picker("Profile", selection: $model.profile) {
                         ForEach(["metadata", "audit", "developer", "custom"], id: \.self) {
                             Text($0.capitalized).tag($0)
                         }
                     }
-                }
-                if model.profile == "custom" {
-                    TextField("Allowed fields", text: $model.include, prompt: Text("Comma-separated field names"))
-                }
-                TextField("Extra exclusions", text: $model.redactions, prompt: Text("Optional, comma-separated"))
-            }
+                    Text(CaptureProfileHelp.summary(for: model.profile))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-            Section("HTTPS inspection & certificate mode") {
-                TextField("Inspect HTTPS hosts", text: $model.hosts, prompt: Text("Optional, comma-separated hostnames"))
-                Picker("Certificate mode", selection: $model.certMode) {
-                    ForEach(CertMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                    if model.profile == "custom" {
+                        TextField("Allowed fields", text: $model.include, prompt: Text("Comma-separated field names"))
+                    }
+                } header: {
+                    HStack(spacing: 5) {
+                        Text("Capture policy")
+                        HelpPopoverButton(
+                            title: "Capture Profiles",
+                            message: "Capture profiles control how much request and response detail Torwächter keeps in your local database. Credentials, auth headers, and session tokens remain redacted.",
+                            tip: "Metadata = hosts & bytes only · Audit = recommended default with privacy findings · Developer = fuller debugging fields · Custom = explicit allowlist."
+                        )
                     }
                 }
-                .pickerStyle(.segmented)
-                .disabled(model.hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                Text(model.hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? "HTTPS will remain encrypted as opaque CONNECT tunnels."
-                     : model.certMode.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Section {
+                    DisclosureGroup(isExpanded: $showAdvanced) {
+                        TextField("Loopback port", text: $model.port)
+                            .help("Local TCP port on 127.0.0.1 for the recording proxy (default 8877)")
 
-                TextField("Tunnel without User-Agent", text: $model.tunnelWithoutUA, prompt: Text("Optional hosts for --tunnel-without-user-agent"))
-                    .disabled(model.hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+                        TextField("Extra redacted fields", text: $model.redactions, prompt: Text("Optional, comma-separated"))
+                            .help("Comma-separated header or JSON field names to redact in addition to the profile defaults")
 
-            Section("Scoped launch command") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(previewCommand)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                        TextField("Inspect HTTPS hosts", text: $model.hosts, prompt: Text("Optional, comma-separated hostnames"))
+                            .help("Comma-separated hostnames to decrypt with the session cert; leave blank for encrypted tunnels only")
 
-                    HStack {
-                        Button(copied ? "Copied!" : "Copy Launch Command", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            ScopedLauncher.copyToPasteboard(previewCommand)
-                            copied = true
+                        Picker("Certificate mode", selection: $model.certMode) {
+                            ForEach(CertMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
                         }
-                        if model.selectedPreset == .claudeDesktop {
-                            Text("Includes --proxy-server for Chromium")
+                        .pickerStyle(.segmented)
+                        .disabled(trimmedHosts.isEmpty)
+
+                        Text(trimmedHosts.isEmpty
+                             ? "HTTPS will remain encrypted as opaque CONNECT tunnels."
+                             : model.certMode.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 6) {
+                            TextField("Bypass inspection without User-Agent", text: $model.tunnelWithoutUA, prompt: Text("Optional hostnames"))
+                                .disabled(trimmedHosts.isEmpty)
+                                .help("Hostnames to relay as encrypted tunnels when a request arrives without a User-Agent header")
+                            HelpPopoverButton(
+                                title: "Bypass Inspection Without User-Agent",
+                                message: "Some apps send pinned background or updater connections without an HTTP User-Agent header. Listing a host here tells Torwächter to relay those connections as encrypted tunnels (--tunnel-without-user-agent) instead of inspecting them.",
+                                tip: "The Claude for Mac preset enables this for api.anthropic.com so background requests do not fail TLS."
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("Advanced proxy & HTTPS options")
+                                .font(.subheadline.weight(.medium))
+                            HelpPopoverButton(
+                                title: "HTTPS Inspection & Ephemeral Certificates",
+                                message: "Without inspection hosts, Torwächter relays HTTPS as encrypted CONNECT tunnels (hosts, timings, and byte counts only). Adding hosts opts them into explicit inspection using an ephemeral 24-hour certificate written only to Application Support — never macOS Keychain.",
+                                tip: "Use Session CA (--ca-out) for Node, Python, and CLI tools like Claude Code. Use Direct Leaf (--leaf-out) for Electron/Chromium apps like Claude for Mac."
+                            )
+                            Spacer()
+                            if !showAdvanced {
+                                Text(advancedSummaryCaption)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(previewCommand)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+
+                        if !canCopyLaunchCommand {
+                            Label("A fresh 24-hour session certificate path is generated when recording starts — copy or launch from the bottom bar once active.", systemImage: "info.circle")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+
+                        HStack(spacing: 8) {
+                            Button(copied ? "Copied!" : "Copy Launch Command", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                                ScopedLauncher.copyToPasteboard(previewCommand)
+                                copied = true
+                                copyResetTask?.cancel()
+                                copyResetTask = Task { @MainActor in
+                                    try? await Task.sleep(for: .seconds(2))
+                                    guard !Task.isCancelled else { return }
+                                    copied = false
+                                }
+                            }
+                            .disabled(!canCopyLaunchCommand)
+                            .help(canCopyLaunchCommand
+                                  ? "Copy the scoped proxy environment variables and launch command to the clipboard"
+                                  : "Start recording first so Torwächter can generate the ephemeral 24-hour session certificate path")
+
+                            if model.selectedPreset == .claudeDesktop {
+                                Text("Includes --proxy-server for Chromium")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 5) {
+                        Text("Scoped launch command")
+                        HelpPopoverButton(
+                            title: "Explicit Per-Process Routing",
+                            message: "Torwächter routes only the single process you launch using environment variables (HTTP_PROXY, HTTPS_PROXY, and the temporary cert path) or --proxy-server. Other apps on your Mac are completely untouched.",
+                            tip: "No system proxy settings or macOS Keychain root certificates are ever modified."
+                        )
                     }
                 }
-            }
             }
             .formStyle(.grouped)
 
             Divider()
 
             HStack {
-                Button(model.appLabel.isEmpty ? "Save defaults" : "Save preset") {
+                Button(savedFeedback ? "Saved ✓" : (model.appLabel.isEmpty ? "Save defaults" : "Save preset")) {
                     model.rememberProfile()
+                    savedFeedback = true
+                    saveResetTask?.cancel()
+                    saveResetTask = Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
+                        savedFeedback = false
+                    }
                 }
+                .help("Remember this capture policy and redaction list for future recordings")
+
                 Spacer()
+
                 Button("Cancel") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
-                Button("Start & Run Terminal", systemImage: "terminal") {
+
+                Button("Start & Launch in Console", systemImage: "terminal") {
                     isPresented = false
                     model.start(openTerminalOnReady: true)
                 }
-                Button("Start Recording") {
+                .disabled(isCustomTargetMissing)
+                .help(isCustomTargetMissing
+                      ? "Pick a macOS app or enter a CLI executable path above before launching in the console"
+                      : "Start the proxy and immediately launch the target command in the in-app console")
+
+                Button("Start Proxy") {
                     isPresented = false
                     model.start()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .help("Start the local proxy and launch your target manually using the bottom bar controls")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
+            .background(.bar)
         }
-        .frame(width: 620, height: 640)
+        .frame(minWidth: 580, idealWidth: 640, minHeight: 480, idealHeight: 600)
         .preferredColorScheme(model.appearance.colorScheme)
     }
 
