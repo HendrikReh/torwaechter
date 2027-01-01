@@ -12,7 +12,21 @@ import SwiftUI
                     monitor.stop()
                     model.shutdown()
                 }
-        }.defaultSize(width: 1360, height: 820)
+        }
+        .defaultSize(width: 1360, height: 820)
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Torwächter") {
+                    openWindow(id: "about")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+        }
+        Window("About Torwächter", id: "about") {
+            AboutView()
+                .preferredColorScheme(model.appearance.colorScheme)
+        }
+        .windowResizability(.contentSize)
         Window("Connection monitor", id: "monitor") {
             MonitoringView(monitor: monitor).preferredColorScheme(model.appearance.colorScheme)
         }
@@ -37,6 +51,10 @@ import SwiftUI
                 }
             }
             Divider()
+            Button("About Torwächter") {
+                openWindow(id: "about")
+                NSApp.activate(ignoringOtherApps: true)
+            }
             Button("Quit") { model.shutdown(); NSApp.terminate(nil) }
         }
     }
@@ -140,6 +158,28 @@ struct Dashboard: View {
                             .accessibilityLabel("Apply filter " + query)
                         }
                     }
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
+                    Button {
+                        openWindow(id: "about")
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.caption)
+                            Text("Version \(AboutInfo.appVersion)")
+                                .font(.caption)
+                            Spacer()
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("About Torwächter")
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 235)

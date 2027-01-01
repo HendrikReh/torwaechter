@@ -791,3 +791,49 @@ enum SyntheticFixtures {
     model.expires = now.addingTimeInterval(-60)
     #expect(model.certificateExpiryStatus(now: now) == .expired)
 }
+
+@MainActor @Test func aboutDialogBuildsProblemReportAndRendersInBothThemes() throws {
+    #expect(AboutInfo.systemDescription().hasPrefix("macOS "))
+    #expect(AboutInfo.hardwareDescription().contains("Metal"))
+    #expect(AboutInfo.parseSourceCommit("4f087f9a1b2c3d4e5f60718293a4b5c6d7e8f901") == "4f087f9a1b2c")
+    #expect(AboutInfo.parseSourceCommit("not-a-commit") == nil)
+    #expect(AboutInfo.parseSourceCommit(nil) == nil)
+    #expect(AboutInfo.abbreviatedPath("/Users/alice/Library/Application Support/Torwaechter", homeDirectory: "/Users/alice") == "~/Library/Application Support/Torwaechter")
+
+    let rows = AboutInfo.rows(
+        cliVersion: "torwaechter 0.1.0",
+        sourceCommit: "4f087f9a1b2c",
+        dataFolder: "/Users/alice/Library/Application Support/Torwaechter"
+    )
+    #expect(rows.map(\.label) == ["System", "Hardware", "Source commit", "CLI engine", "Built with", "Data folder"])
+
+    let details = AboutInfo.formattedDetails(version: "0.1.0", rows: rows)
+    #expect(details.hasPrefix("Torwächter 0.1.0\nSystem: macOS "))
+    #expect(details.contains("Source commit: 4f087f9a1b2c\n"))
+    #expect(details.contains("CLI engine: torwaechter 0.1.0\n"))
+
+    let missingEngineRows = AboutInfo.rows(cliVersion: nil, sourceCommit: nil)
+    #expect(missingEngineRows.first(where: { $0.label == "CLI engine" })?.value == "Not available")
+
+    // Verify bundled resource discovery for packaged app vs non-app bundle
+    let tmp = FileManager.default.temporaryDirectory.appending(path: "about-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let appBundle = tmp.appending(path: "Torwaechter.app")
+    let resDir = appBundle.appending(path: "Contents/Resources")
+    try FileManager.default.createDirectory(at: resDir, withIntermediateDirectories: true)
+    try Data("Apache".utf8).write(to: resDir.appending(path: "LICENSE"))
+    #expect(AboutInfo.packagedResourceURL(named: "LICENSE", bundleURL: appBundle) != nil)
+    #expect(AboutInfo.packagedResourceURL(named: "MISSING", bundleURL: appBundle) == nil)
+    #expect(AboutInfo.packagedResourceURL(named: "LICENSE", bundleURL: tmp) == nil)
+
+    // Render AboutView in Light & Dark color schemes
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let rep = renderOffscreen(
+            AboutView(),
+            size: CGSize(width: 580, height: 500),
+            colorScheme: scheme
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 580)
+    }
+}

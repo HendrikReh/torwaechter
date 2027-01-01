@@ -23,7 +23,7 @@ This guide covers repository structure, architecture, build configuration, exten
 | `src/analysis.rs` | Offline rule matcher (`src/rules.json` + `--rules`), 78-field baseline comparison (`src/sift-fields.txt`), and aggregate audit metrics (`coverage`, `tls_failures`, `peer_closures`, `tunnel_resets`) |
 | `src/reports.rs` | Session `compare`, sanitized exports (`json`, `jsonl`, `har`, `csv`, `html`), encrypted `archive` export/import, and CSV/HTML escaping guards |
 | `src/plugin.rs` | Sandboxed Wasmtime runner (`analyze(i32, i64, i64, i32) -> i32`, 4 MiB memory cap, no host imports, fuel limit) |
-| `Sources/Torwaechter/` | Native SwiftUI inspector & visualizer (`App.swift`, `ExchangeModels.swift`, `ReportModels.swift`, `Engine.swift`, `Recorder.swift`, `VisualizeView.swift`, `DetailInspector.swift`, `CompareView.swift`, `ScopedLauncher.swift`, `ScopedTerminal.swift`, `DirectSocketWatcher.swift`, `Monitor.swift`, `Reports.swift`) |
+| `Sources/Torwaechter/` | Native SwiftUI inspector & visualizer (`App.swift`, `AboutView.swift`, `ExchangeModels.swift`, `ReportModels.swift`, `Engine.swift`, `Recorder.swift`, `VisualizeView.swift`, `DetailInspector.swift`, `CompareView.swift`, `ScopedLauncher.swift`, `ScopedTerminal.swift`, `DirectSocketWatcher.swift`, `Monitor.swift`, `Reports.swift`) |
 | `Sources/FlowPolicy/` | Pure Swift binary identity matching logic (`Scope.swift`: signing ID, build hash, UID) |
 | `Sources/FlowProvider/` | Optional macOS Network Extension transparent proxy provider (`main.swift`) |
 | `Packaging/` | Info.plists and entitlements for the host app and system extension |

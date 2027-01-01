@@ -10,6 +10,9 @@ export APP="$staging/Torwaechter.app"
 bin="$APP/Contents/MacOS"
 mkdir -p "$bin" "$APP/Contents/Resources"
 cp Packaging/AppInfo.plist "$APP/Contents/Info.plist"
+if commit=$(git rev-parse HEAD 2>/dev/null); then
+    plutil -replace TorwaechterSourceCommit -string "$commit" "$APP/Contents/Info.plist"
+fi
 cp .build/release/Torwaechter "$bin/"
 cp target/release/torwaechter "$bin/torwaechter-cli"
 cp LICENSE README.md "$APP/Contents/Resources/"
