@@ -186,7 +186,7 @@ pub fn scoped(names: &[String], export: Export<'_>) -> Result<TlsAcceptor> {
     .with_no_client_auth()
     .with_single_cert(
         vec![cert.der().clone()],
-        PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+        PrivatePkcs8KeyDer::from(leaf_key.serialized_der().to_vec()).into(),
     )?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     std::fs::OpenOptions::new()
