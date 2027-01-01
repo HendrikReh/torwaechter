@@ -764,3 +764,30 @@ enum SyntheticFixtures {
     model.filter = "method == GET"
     #expect(model.combinedListFilter() == #"app == "A\\B \"C\"" and method == GET"#)
 }
+
+@MainActor @Test func sessionCertificateExpiryStatusTransitions() {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    #expect(CertificateExpiryStatus.evaluate(expires: nil, now: now) == nil)
+
+    let fresh = CertificateExpiryStatus.evaluate(expires: now.addingTimeInterval(24 * 3600), now: now)
+    #expect(fresh == .valid)
+    #expect(fresh?.warningMessage == nil)
+
+    let oneHour = CertificateExpiryStatus.evaluate(expires: now.addingTimeInterval(3600), now: now)
+    #expect(oneHour == .expiringSoon(remainingMinutes: 60))
+    #expect(oneHour?.warningMessage?.contains("60 minutes") == true)
+
+    let underOneMinute = CertificateExpiryStatus.evaluate(expires: now.addingTimeInterval(15), now: now)
+    #expect(underOneMinute == .expiringSoon(remainingMinutes: 1))
+    #expect(underOneMinute?.warningMessage?.contains("1 minute.") == true)
+
+    let atExpiry = CertificateExpiryStatus.evaluate(expires: now, now: now)
+    #expect(atExpiry == .expired)
+    #expect(atExpiry?.isExpired == true)
+    #expect(atExpiry?.warningMessage?.contains("expired") == true)
+
+    let model = Recorder()
+    model.expires = now.addingTimeInterval(-60)
+    #expect(model.certificateExpiryStatus(now: now) == .expired)
+}

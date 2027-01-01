@@ -252,9 +252,18 @@ struct Dashboard: View {
                             .monospacedDigit()
                             .fixedSize()
                         if let expiry = model.expires {
-                            Text("Expires " + expiry.formatted(date: .abbreviated, time: .shortened))
-                                .foregroundStyle(.secondary)
-                                .fixedSize()
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                let status = CertificateExpiryStatus.evaluate(expires: expiry, now: context.date)
+                                let prefix = (status?.isExpired == true) ? "Expired " : "Expires "
+                                let color: Color = switch status {
+                                case .expired: .red
+                                case .expiringSoon: .orange
+                                default: .secondary
+                                }
+                                Text(prefix + expiry.formatted(date: .abbreviated, time: .shortened))
+                                    .foregroundStyle(color)
+                                    .fixedSize()
+                            }
                         }
                         Text(model.message)
                             .lineLimit(1)
@@ -308,6 +317,22 @@ struct Dashboard: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
+                if let expiry = model.expires {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        if let status = CertificateExpiryStatus.evaluate(expires: expiry, now: context.date),
+                           let warning = status.warningMessage {
+                            Label(
+                                warning,
+                                systemImage: status.isExpired ? "exclamationmark.shield.fill" : "clock.badge.exclamationmark"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(status.isExpired ? .red : .orange)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 6)
+                            .textSelection(.enabled)
+                        }
+                    }
+                }
                 if model.lostRecords > 0 {
                     Label(
                         "Recording incomplete: \(model.lostRecords) \(model.lostRecords == 1 ? "exchange" : "exchanges") could not be saved.",

@@ -60,6 +60,45 @@ enum CertMode: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
+enum CertificateExpiryStatus: Sendable, Equatable {
+    case valid
+    case expiringSoon(remainingMinutes: Int)
+    case expired
+
+    /// Warning window before the 24-hour session inspection certificate expires (1 hour).
+    static let warningThreshold: TimeInterval = 3600
+
+    static func evaluate(expires: Date?, now: Date = Date()) -> CertificateExpiryStatus? {
+        guard let expires else { return nil }
+        let remaining = expires.timeIntervalSince(now)
+        if remaining <= 0 {
+            return .expired
+        }
+        if remaining <= warningThreshold {
+            let minutes = max(1, Int(ceil(remaining / 60.0)))
+            return .expiringSoon(remainingMinutes: minutes)
+        }
+        return .valid
+    }
+
+    var warningMessage: String? {
+        switch self {
+        case .valid:
+            return nil
+        case .expiringSoon(let minutes):
+            let unit = minutes == 1 ? "minute" : "minutes"
+            return "Session inspection certificate expires in \(minutes) \(unit). Stop and start a new recording to issue a fresh 24-hour certificate."
+        case .expired:
+            return "Session inspection certificate has expired. HTTPS inspection will fail until you stop and start a new recording."
+        }
+    }
+
+    var isExpired: Bool {
+        if case .expired = self { return true }
+        return false
+    }
+}
+
 enum AppearanceMode: String, CaseIterable, Sendable {
     case system, light, dark
 

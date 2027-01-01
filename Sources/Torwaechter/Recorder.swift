@@ -126,6 +126,10 @@ import SwiftUI
         expires = nil
     }
 
+    func certificateExpiryStatus(now: Date = Date()) -> CertificateExpiryStatus? {
+        CertificateExpiryStatus.evaluate(expires: expires, now: now)
+    }
+
     func buildRecordArguments(certURL: URL?) -> [String] {
         var args = ["record", "--port", port, "--profile", profile, "--live-progress"]
         if !redactions.isEmpty { args += ["--redact", redactions] }
