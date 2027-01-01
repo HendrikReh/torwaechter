@@ -25,7 +25,7 @@ scripts/verify-local.sh
 9. `swift build -c release` — Release SwiftUI app build
 10. `git diff --check` — Whitespace and conflict-marker hygiene check
 
-GitHub Actions (`.github/workflows/ci.yml`) is configured as `workflow_dispatch` (manual trigger on `macos-15`). Local Apple Silicon validation is the primary release gate.
+GitHub Actions (`.github/workflows/ci.yml`) runs on `macos-15` for pull requests, pushes to `master`, and manual `workflow_dispatch`. Local Apple Silicon validation is the primary release gate.
 
 ---
 

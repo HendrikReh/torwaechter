@@ -28,7 +28,7 @@ target/debug/torwaechter --db "$HOME/torwaechter.db" list --session SESSION_ID
 target/debug/torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 ```
 
-The first command of a recording session prints its port and session ID as JSON. List output contains sensitive local data. Do not publish it directly. Filters accept method, host, path, coverage, protocol, session and text with ==, !=, contains and endswith. Numeric fields include duration (milliseconds or s), response.status, request.size and response.size (bytes, KB or MB).
+The first command of a recording session prints its port and session ID as JSON. List output contains sensitive local data. Do not publish it directly. Filters accept method, host, path, coverage, protocol, privacy.category, session, app, process and text with ==, !=, contains and endswith. Numeric fields include duration (milliseconds or s), response.status, request.size and response.size (bytes, KB or MB).
 
 ### Mixed TLS clients
 
