@@ -105,7 +105,10 @@ enum ScopedLauncher {
         customTarget: String = ""
     ) -> String {
         let cleanPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
-        let proxyURL = "http://127.0.0.1:\(cleanPort.isEmpty ? "8877" : cleanPort)"
+        // The port is interpolated unquoted into a shell command; accept only a valid TCP port.
+        let validPort = !cleanPort.isEmpty && cleanPort.allSatisfy { $0.isASCII && $0.isNumber }
+            && (UInt16(cleanPort) ?? 0) > 0
+        let proxyURL = "http://127.0.0.1:\(validPort ? cleanPort : "8877")"
 
         var parts = [
             "HTTP_PROXY=\(proxyURL)",

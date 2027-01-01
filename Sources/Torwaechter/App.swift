@@ -305,6 +305,10 @@ struct Dashboard: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
+                if model.lostRecords > 0 {
+                    Text("Recording incomplete: \(model.lostRecords) exchange(s) could not be saved.")
+                        .foregroundStyle(.red)
+                }
                 if !model.error.isEmpty {
                     Text(model.error)
                         .font(.caption)

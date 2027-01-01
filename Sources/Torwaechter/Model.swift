@@ -849,6 +849,12 @@ struct InFlightSnapshot: Codable, Sendable, Equatable {
 
     private struct Envelope: Codable {
         let inflight: InFlightSnapshot
+        let lost: Int?
+    }
+
+    /// Exchanges the recorder could not persist, reported alongside live progress.
+    static func decodeLost(_ data: Data) -> Int? {
+        try? JSONDecoder().decode(Envelope.self, from: data).lost
     }
 
     static func decodeLine(_ data: Data) -> InFlightSnapshot? {
@@ -997,9 +1003,15 @@ enum ByteFormatter {
 
 enum Engine {
     static var executable: URL {
-        let local = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("torwaechter-cli")
-        if FileManager.default.isExecutableFile(atPath: local.path) { return local }
-        return URL(filePath: FileManager.default.currentDirectoryPath).appending(path: "target/debug/torwaechter")
+        let directory = Bundle.main.executableURL?.deletingLastPathComponent()
+        if let local = directory?.appendingPathComponent("torwaechter-cli"),
+           FileManager.default.isExecutableFile(atPath: local.path) { return local }
+        // Development fallback (`swift run` / `swift test` build into .build). A packaged app
+        // never runs a CLI relative to the current directory; a missing bundled CLI fails clearly.
+        if directory?.path.contains("/.build/") == true {
+            return URL(filePath: FileManager.default.currentDirectoryPath).appending(path: "target/debug/torwaechter")
+        }
+        return (directory ?? Bundle.main.bundleURL).appendingPathComponent("torwaechter-cli")
     }
     static var directory: URL {
         URL.applicationSupportDirectory.appending(path: "Torwaechter", directoryHint: .isDirectory)
@@ -1074,6 +1086,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
     @Published var rows: [Row] = []
     @Published var stats: StatsReport?
     @Published var inflight: InFlightSnapshot?
+    @Published var lostRecords = 0
     @Published var directSockets: DirectSocketSummary?
     @Published var viewMode: ViewMode = .visualize
     @Published var showTerminalDrawer: Bool = false
@@ -1222,6 +1235,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
             clearPublicRoot()
             stdoutBuffer = ""
             inflight = nil
+            lostRecords = 0
             directSockets = nil
             let trimmedHosts = hosts.trimmingCharacters(in: .whitespacesAndNewlines)
             let certURL: URL?
@@ -1304,6 +1318,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
         let lineData = Data(line.utf8)
         if let snapshot = InFlightSnapshot.decodeLine(lineData) {
             inflight = snapshot.active > 0 ? snapshot : nil
+            if let lost = InFlightSnapshot.decodeLost(lineData) { lostRecords = lost }
             return
         }
         if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {

@@ -743,3 +743,13 @@ enum SyntheticFixtures {
     #expect(term.exitCode == 0)
     #expect(term.output.contains("scoped_pty_ok:http://127.0.0.1:8877"))
 }
+
+@Test func scopedLaunchCommandOnlyInterpolatesValidPorts() {
+    let injected = ScopedLauncher.launchCommand(port: "8877; touch /tmp/x", certPath: nil, certMode: .ca, preset: .claudeCode)
+    #expect(injected.hasPrefix("HTTP_PROXY=http://127.0.0.1:8877 "))
+    #expect(!injected.contains("touch"))
+    let zero = ScopedLauncher.launchCommand(port: "0", certPath: nil, certMode: .ca, preset: .claudeCode)
+    #expect(zero.contains("127.0.0.1:8877"))
+    let custom = ScopedLauncher.launchCommand(port: " 9000 ", certPath: nil, certMode: .ca, preset: .claudeCode)
+    #expect(custom.contains("127.0.0.1:9000"))
+}
