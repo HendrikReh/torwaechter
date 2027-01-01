@@ -22,7 +22,10 @@ if [[ "$identity" != "-" ]]; then stamp=--timestamp; fi
 codesign --force "$stamp" --options runtime --sign "$identity" "$bin/torwaechter-cli"
 if [[ "${WITH_EXTENSION:-0}" == 1 ]]; then
     bash scripts/embed-provider.sh
-    codesign --force "$stamp" --options runtime --sign "$identity" --entitlements Packaging/host.entitlements "$APP"
+    host_ent=$(mktemp)
+    trap 'rm -f "$host_ent"' EXIT
+    sed "s/\$(TeamIdentifierPrefix)/$TEAM_ID./g" Packaging/host.entitlements > "$host_ent"
+    codesign --force "$stamp" --options runtime --sign "$identity" --entitlements "$host_ent" "$APP"
 else
     codesign --force "$stamp" --options runtime --sign "$identity" "$APP"
 fi

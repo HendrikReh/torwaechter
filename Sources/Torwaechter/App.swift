@@ -411,6 +411,8 @@ struct Dashboard: View {
                 model.paused.toggle()
             }
             Button("Audit and compare", systemImage: "chart.bar.doc.horizontal") { openWindow(id: "reports") }
+            Button("Connection monitor", systemImage: "shield") { openWindow(id: "monitor") }
+                .help("Open Connection monitor (Network Extension)")
             Button(
                 model.showTerminalDrawer ? "Hide Terminal Drawer" : "Terminal Drawer",
                 systemImage: "rectangle.bottomthird.inset.filled"
