@@ -14,7 +14,21 @@ Torwächter binds strictly to IPv4 loopback (`127.0.0.1`). It never changes macO
 - CMake (for building bundled SQLCipher)
 - Python 3 (for local verification suites)
 
-## Quick Start
+## Installing the Notarized macOS App
+
+Prebuilt, Developer ID–signed and Apple-notarized builds for Apple Silicon macOS 15+ are published on [GitHub Releases](https://github.com/HendrikReh/torwaechter/releases/latest):
+
+1. Download `Torwaechter-v0.2.0-macos-arm64.zip` and `SHA256SUMS`.
+2. Verify the download and signature before opening:
+   ```sh
+   shasum -a 256 -c SHA256SUMS --ignore-missing
+   ditto -x -k Torwaechter-v0.2.0-macos-arm64.zip /tmp/torwaechter-unpack
+   codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
+   spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
+   ```
+3. Move `Torwaechter.app` into `/Applications/`. Installing in `/Applications/` is required if you plan to enable the optional Connection Monitor system extension.
+
+## Quick Start (Build from Source)
 
 Build the CLI and start a local recording session:
 
@@ -159,6 +173,14 @@ torwaechter --db "$HOME/torwaechter.db" stats \
 
 Aggregates 100% of matching SQLCipher records (without the 250-row display limit) into per-app, per-category, per-host directional byte counts (split by inspected vs. opaque tunnel), and time-bucketed outbound/inbound series. Combine `record --live-progress` to stream periodic non-persistent `inflight` byte counters for active SSE streams and tunnels on stdout.
 
+### Direct Bypass Socket Check (`sockets`)
+
+```sh
+torwaechter sockets --app "Claude Code"
+```
+
+Uses read-only macOS `libproc` inspection (without opening the SQLCipher database or touching Keychain) to count live external outbound sockets opened by matching processes outside `127.0.0.1`, broken down by HTTPS (`443`), DNS (`53`), and other ports. Short-lived sockets between polls can be missed.
+
 ### Privacy Audit
 
 ```sh
@@ -223,9 +245,10 @@ torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 
 ## Native SwiftUI Inspector & Optional Network Extension
 
-- **Inspector (`swift run Torwaechter`):** Launches the CLI as a child process with `--live-progress`, groups observed local traffic by app in the sidebar (**Apps** + **Sessions** + **Saved filters**), and provides three coordinated modes in the main window:
-  - **Visualize:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, category badges), mirrored bidirectional timeline with clickable finding/error markers, live in-flight stream pill, and a privilege-free `libproc` **Direct (unproxied) sockets** bypass indicator.
-  - **Exchanges:** Filterable table of up to 250 recent matching exchanges paired with a 3-tab detail inspector (**What Left** with a 78-field fingerprinting baseline grid, **Connection & Trust**, and **Raw JSON**).
-  - **Compare:** Side-by-side session delta cards, newly contacted host highlights, Swift Charts host delta graph, and route-grouped field stability badges (`stable`, `changed`, `added`, `removed`, `withheld`).
-  - **Scoped Launcher & Presets:** Record sheet presets defaulting to **Claude for Mac** (auto-selecting `--leaf-out` + `--tunnel-without-user-agent`), plus **Claude Code (CLI)** (auto-selecting `--ca-out` for `NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE`) and custom `.app`/CLI binaries, with one-click **Copy Launch Command** and **Open Scoped Terminal**, plus a toolbar Light/Dark theme toggle. Stores sessions under `~/Library/Application Support/Torwaechter`.
-- **Optional Connection Monitor:** Requires a signed, provisioned build with Apple Network Extension entitlements (`WITH_EXTENSION=1`) installed under `/Applications` and approved by the user. It observes connection starts for specifically selected signed binaries (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.
+- **Inspector (`/Applications/Torwaechter.app` or `swift run Torwaechter`):** Launches the bundled Rust CLI as a child process with `--live-progress`, groups observed local traffic by app in the sidebar (**Apps**, **Sessions**, and **Saved filters** with right-click deletion), includes 16 interactive `?` help popovers and tooltips across controls, and provides four coordinated modes in the main window:
+  - **Visualize:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, clickable category badges and host rows), mirrored bidirectional timeline with clickable finding and error markers, live in-flight stream pill, 24-hour session certificate expiry warning banner, and a privilege-free `libproc` **Bypass alert** banner (`torwaechter sockets`).
+  - **Exchanges:** Filterable table of up to 250 recent matching exchanges (with HTTP method badges, **Freeze feed / Resume feed**, and preset filter menu) paired with a 3-tab detail inspector (**What Left** with a collapsible 78-field Sift fingerprinting baseline grid, **Connection & Trust** with highlighted TLS/tunnel failure evidence, and **Raw JSON**).
+  - **Compare:** Side-by-side session delta cards, `A ↔ B` swap control, clickable newly contacted host filter pills, Swift Charts host delta graph, and independently expandable route cards with field-stability badges (`stable`, `changed`, `added`, `removed`, `withheld`).
+  - **Terminal (Scoped Console) & Drawer:** Built-in PTY-backed console tab plus a resizable split bottom drawer to run scoped commands inside Torwächter or open them in `Terminal.app`.
+  - **Record Setup (⌘R), Reports & About:** Record sheet presets defaulting to **Claude for Mac** (`--leaf-out` + `--tunnel-without-user-agent`), **Claude Code (CLI)** (`--ca-out`), and **Custom / Pick App…** with inline profile explanations and collapsible advanced HTTPS options; a two-step **Reports & Export** window (**1. Preview Sanitized → 2. Save Export…**); toolbar Light/Dark theme toggle; and an **About Torwächter** dialog (`Torwächter → About Torwächter` or clicking the sidebar version) with one-click **Copy details** for problem reports. Stores sessions under `~/Library/Application Support/Torwaechter`.
+- **Optional Connection Monitor:** Click the **Connection monitor** toolbar button (or open it from the menu bar). Requires a signed, provisioned build with Apple Network Extension entitlements (`WITH_EXTENSION=1`, included in notarized releases) installed under `/Applications/` and explicitly approved by the user in System Settings. Choosing an `.app` bundle automatically discovers and verifies nested helper binaries (such as Chrome and Electron helpers) alongside the main app, and observes TCP and UDP/QUIC (`NEAppProxyUDPFlowHandling`) connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.

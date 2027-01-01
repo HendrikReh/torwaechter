@@ -207,7 +207,7 @@ struct Dashboard: View {
                     .help("About Torwächter")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 235)
+            .navigationSplitViewColumnWidth(min: 210, ideal: 255)
         } content: {
             VStack(alignment: .leading, spacing: 0) {
                 // Top Mode Switcher + Shared Filter Bar (.bar chrome header)
@@ -761,6 +761,7 @@ private struct SidebarRowButton: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Label(title, systemImage: systemImage)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)

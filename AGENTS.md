@@ -7,8 +7,9 @@
 Load only the document matching the task:
 
 - **User behavior, CLI flags, profiles, exports, inspector UI** → [docs/user-guide.md](docs/user-guide.md)
-- **Module map, proxy/storage architecture, custom rules, Wasm plugins, packaging** → [docs/developer-guide.md](docs/developer-guide.md) and [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Module map, proxy/storage architecture, custom rules, Wasm plugins, packaging & Network Extension signing** → [docs/developer-guide.md](docs/developer-guide.md) and [ARCHITECTURE.md](ARCHITECTURE.md)
 - **Test suites, release gate, benchmarks, loopback TLS fixtures** → [docs/testing-guide.md](docs/testing-guide.md) and [LOCAL-VALIDATION.md](LOCAL-VALIDATION.md)
+- **GitHub Pages website & release notes** → [site/index.html](site/index.html), [site/guide.html](site/guide.html), and [CHANGELOG.md](CHANGELOG.md)
 - **Issue tracking, blockers, persistent project memory, active handoffs** → run `bd prime`
 
 ## Hard Invariants
@@ -32,6 +33,10 @@ python3 tests/reports.py
 
 # Local ad-hoc signed app bundle and ZIP under target/dist/
 scripts/package-local.sh
+
+# Signed, notarized app bundle with embedded Network Extension (reads ~/.config/torwaechter/release.env)
+# First-time setup: scripts/setup-signing-wizard.sh
+set -a && source ~/.config/torwaechter/release.env && set +a && WITH_EXTENSION=1 scripts/package-local.sh
 ```
 
 ## Non-Interactive Shell Commands

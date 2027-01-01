@@ -593,7 +593,13 @@ enum SyntheticFixtures {
     guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
         return nil
     }
-    host.cacheDisplay(in: host.bounds, to: rep)
+    if let appearance {
+        appearance.performAsCurrentDrawingAppearance {
+            host.cacheDisplay(in: host.bounds, to: rep)
+        }
+    } else {
+        host.cacheDisplay(in: host.bounds, to: rep)
+    }
 
     if let snapshotFilename,
        let dir = ProcessInfo.processInfo.environment["TORWAECHTER_SNAPSHOT_DIR"],
@@ -693,10 +699,12 @@ enum SyntheticFixtures {
     term.lastCommand = "HTTP_PROXY=http://127.0.0.1:8877 HTTPS_PROXY=http://127.0.0.1:8877 claude"
     term.output = "$ HTTP_PROXY=http://127.0.0.1:8877 claude\nConnected through loopback proxy.\n"
     for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
         let rep = renderOffscreen(
             ScopedTerminalView(model: model, terminal: term).frame(width: 780, height: 520),
             size: CGSize(width: 780, height: 520),
-            colorScheme: scheme
+            colorScheme: scheme,
+            snapshotFilename: "scoped-terminal-\(suffix).png"
         )
         #expect(rep != nil)
         #expect((rep?.pixelsWide ?? 0) >= 780)
@@ -709,6 +717,27 @@ enum SyntheticFixtures {
         )
         #expect(compactRep != nil)
         #expect((compactRep?.pixelsWide ?? 0) >= 780)
+    }
+
+    // Render full Exchanges Dashboard and Record Setup Sheet when generating screenshots
+    if let dir = ProcessInfo.processInfo.environment["TORWAECHTER_SNAPSHOT_DIR"], !dir.isEmpty {
+        model.viewMode = .exchanges
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let suffix = scheme == .dark ? "dark" : "light"
+            _ = renderOffscreen(
+                Dashboard(model: model).frame(width: 1440, height: 860),
+                size: CGSize(width: 1440, height: 860),
+                colorScheme: scheme,
+                snapshotFilename: "exchanges-dashboard-\(suffix).png"
+            )
+            _ = renderOffscreen(
+                RecordSetupSheet(model: model, isPresented: .constant(true)).frame(width: 740, height: 700),
+                size: CGSize(width: 740, height: 700),
+                colorScheme: scheme,
+                snapshotFilename: "record-setup-\(suffix).png"
+            )
+        }
+        model.viewMode = .visualize
     }
 }
 

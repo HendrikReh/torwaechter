@@ -23,6 +23,7 @@
       <a href="#top" class="brand"><img src="assets/mark.svg" alt="" width="36" height="36">Torwächter</a>
       <nav class="main" aria-label="Main">
         <a href="#how-it-works">How it works</a>
+        <a href="#demo">Walkthrough</a>
         <a href="#architecture">Architecture</a>
         <a href="guide.html">User guide</a>
         <a href="#docs">Docs</a>
@@ -44,11 +45,11 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="headline">
       <div>
-        <div class="meta"><a href="https://github.com/HendrikReh/torwaechter/blob/master/LOCAL-VALIDATION.md">Local candidate 0.1.0</a> macOS 15+ · Desktop app &amp; CLI</div>
+        <div class="meta"><a href="https://github.com/HendrikReh/torwaechter/releases/latest">Release v0.2.0</a> macOS 15+ · Signed &amp; Notarized App &amp; CLI</div>
         <h1 id="headline">See what an app<br> sends <span>on your<br> own terms.</span></h1>
         <p>Local, consent-based HTTP and HTTPS privacy auditing for applications you control. Binds strictly to loopback, encrypts recordings with SQLCipher, and never alters system proxy or certificate trust settings.</p>
         <div class="actions">
-          <a class="button primary" href="#start">Get started <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          <a class="button primary" href="https://github.com/HendrikReh/torwaechter/releases/latest">Download v0.2.0 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14"/></svg></a>
           <a class="button" href="guide.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg> User guide</a>
         </div>
       </div>
@@ -98,44 +99,73 @@
       </ol>
     </section>
 
+    <section class="wrap demo-wrap" id="demo" aria-labelledby="demo-heading">
+      <div class="demo-head">
+        <h2 id="demo-heading">20-second walkthrough</h2>
+        <p>From Record Setup and scoped launch to directional host flow, 78-field fingerprinting baseline inspection, and session comparison — rendered with synthetic example traffic.</p>
+      </div>
+      <div class="video-frame">
+        <video controls playsinline preload="metadata" poster="assets/torwaechter-demo-poster.webp" width="1280" height="720">
+          <source src="assets/torwaechter-demo.mp4" type="video/mp4">
+          Your browser does not support HTML5 video. <a href="assets/torwaechter-demo.mp4">Download the walkthrough MP4</a>.
+        </video>
+      </div>
+    </section>
+
     <section class="tour" aria-labelledby="tour-heading">
       <div class="wrap">
         <h2 id="tour-heading">Inside Torwächter</h2>
         <div class="views" hidden></div>
 
-        <section class="explore" id="view-inspector" data-label="Native inspector" aria-labelledby="inspector-heading">
+        <section class="explore" id="view-visualize" data-label="Visualize dashboard" aria-labelledby="visualize-heading">
           <div>
-            <h3 id="inspector-heading">Filter live traffic without leaking secrets</h3>
-            <p>The SwiftUI inspector spawns the Rust CLI as a child process, displays up to 250 matching exchanges, and supports full-text FTS5 search plus compound filters joined with <code>and</code>.</p>
-            <p>Sensitive headers and credential parameters are redacted before storage. <a href="guide.html#filtering">Filter syntax &amp; profiles</a></p>
+            <h3 id="visualize-heading">Directional flow, tunnels, and bypass alerts</h3>
+            <p>Native Swift Charts split outgoing vs. incoming traffic across inspected requests and opaque encrypted tunnels. Live in-flight counters stream active connections, while a privilege-free <code>libproc</code> watcher flags direct HTTPS (443) and DNS (53) sockets outside the proxy.</p>
+            <p>Click any host row or timeline finding marker to focus instantly. <a href="guide.html#inspector">Native inspector guide</a></p>
           </div>
           <figure>
-            <a href="assets/views/inspector.svg"><img src="assets/views/inspector.svg" alt="Torwächter native SwiftUI inspector showing sessions, saved filters, exchange table, and redacted exchange details." width="960" height="600" loading="lazy"></a>
-            <figcaption>Illustrative layout using synthetic example hosts.</figcaption>
+            <a class="shot-light" href="assets/views/visualize-light.png"><img src="assets/views/visualize-light.png" alt="Torwächter Visualize dashboard in Light mode showing KPI strip, live in-flight pill, bypass alert chips, directional host flow chart, and bidirectional timeline." width="1040" height="1060" loading="lazy"></a>
+            <a class="shot-dark" href="assets/views/visualize-dark.png"><img src="assets/views/visualize-dark.png" alt="Torwächter Visualize dashboard in Dark mode showing KPI strip, live in-flight pill, bypass alert chips, directional host flow chart, and bidirectional timeline." width="1040" height="1060" loading="lazy"></a>
+            <figcaption>Real SwiftUI dashboard rendered with synthetic traffic (automatically switches with the page theme).</figcaption>
           </figure>
         </section>
 
-        <section class="explore" id="view-audit" data-label="Offline audit" aria-labelledby="audit-heading">
+        <section class="explore" id="view-inspector" data-label="What Left inspector" aria-labelledby="inspector-heading">
           <div>
-            <h3 id="audit-heading">Evidence and coverage in one report</h3>
-            <p><code>torwaechter audit</code> evaluates built-in and custom JSON rules offline without contacting observed servers. It reports coverage totals, TLS failure causes, peer closure stages, and per-side TCP resets.</p>
-            <p>Fingerprinting rules compare observed field names against the 78-field reference baseline. <a href="guide.html#audit">How auditing works</a></p>
+            <h3 id="inspector-heading">See what left — and what was redacted</h3>
+            <p>Offline privacy rules flag telemetry and fingerprinting beacons and compare observed keys against the 78-field reference baseline. Captured outbound fields are grouped clearly into <code>Retained</code>, <code>Redacted</code>, and <code>Withheld</code>, with TLS and tunnel failure evidence preserved intact.</p>
+            <p>Built-in <code>?</code> help popovers explain every concept in place. <a href="guide.html#audit">How auditing works</a></p>
           </div>
           <figure>
-            <a href="assets/views/audit.svg"><img src="assets/views/audit.svg" alt="JSON output of torwaechter audit showing coverage breakdown, tunnel resets, and a synthetic fingerprinting finding." width="960" height="600" loading="lazy"></a>
-            <figcaption>Synthetic audit output demonstrating coverage and baseline field matching.</figcaption>
+            <a class="shot-light" href="assets/views/detail-what-left-light.png"><img src="assets/views/detail-what-left-light.png" alt="Torwächter Detail Inspector in Light mode showing Observed Inferences, 78-Field Fingerprinting Baseline card, and Captured Outbound Fields." width="480" height="860" loading="lazy"></a>
+            <a class="shot-dark" href="assets/views/detail-what-left-dark.png"><img src="assets/views/detail-what-left-dark.png" alt="Torwächter Detail Inspector in Dark mode showing Observed Inferences, 78-Field Fingerprinting Baseline card, and Captured Outbound Fields." width="480" height="860" loading="lazy"></a>
+            <figcaption>What Left inspector with collapsible 78-field Sift baseline grid and unexpected field callouts.</figcaption>
           </figure>
         </section>
 
         <section class="explore" id="view-compare" data-label="Compare &amp; export" aria-labelledby="compare-heading">
           <div>
             <h3 id="compare-heading">Diff two runs and share safely</h3>
-            <p><code>compare</code> groups two sessions by route and marks query fields as <code>stable</code>, <code>changed</code>, <code>added</code>, <code>removed</code>, or <code>withheld</code>. Stable fields across launches are candidates for review.</p>
-            <p>Public exports strip bodies, headers, raw values, and routes by default; use encrypted archives for full-fidelity local backups. <a href="guide.html#export">Export &amp; import rules</a></p>
+            <p>Compare Session A and Session B to inspect byte deltas, click newly appearing host pills, and review route-grouped field stability (<code>stable</code>, <code>changed</code>, <code>added</code>, <code>removed</code>, <code>withheld</code>).</p>
+            <p>Public exports strip bodies, headers, raw values, and routes by default via a two-step preview-before-save flow; use encrypted SQLCipher archives for local backups. <a href="guide.html#export">Export &amp; import rules</a></p>
           </div>
           <figure>
-            <a href="assets/views/compare.svg"><img src="assets/views/compare.svg" alt="Diagram showing session diff classifications (stable, changed, withheld) alongside public sanitized exports and encrypted archive options." width="960" height="600" loading="lazy"></a>
-            <figcaption>Sanitized public formats vs. full-fidelity encrypted SQLCipher archives.</figcaption>
+            <a class="shot-light" href="assets/views/compare-light.png"><img src="assets/views/compare-light.png" alt="Torwächter Compare view in Light mode showing delta cards, newly appearing hosts, host traffic delta chart, and route-grouped field stability badges." width="1040" height="960" loading="lazy"></a>
+            <a class="shot-dark" href="assets/views/compare-dark.png"><img src="assets/views/compare-dark.png" alt="Torwächter Compare view in Dark mode showing delta cards, newly appearing hosts, host traffic delta chart, and route-grouped field stability badges." width="1040" height="960" loading="lazy"></a>
+            <figcaption>Side-by-side session comparison highlighting new hosts and persistent parameters across runs.</figcaption>
+          </figure>
+        </section>
+
+        <section class="explore" id="view-record" data-label="Record setup" aria-labelledby="record-heading">
+          <div>
+            <h3 id="record-heading">Scoped presets without touching system settings</h3>
+            <p>Choose a target preset (<strong>Claude for Mac</strong>, <strong>Claude Code (CLI)</strong>, or <strong>Custom / Pick App…</strong>), review the redaction profile summary, and launch directly inside the built-in PTY-backed <strong>Scoped Console</strong> or copy the command.</p>
+            <p>An optional notarized Network Extension connection monitor observes TCP and UDP/QUIC starts for selected signed apps and nested helpers. <a href="guide.html#https">Explicit HTTPS &amp; presets</a></p>
+          </div>
+          <figure>
+            <a class="shot-light" href="assets/views/record-setup-light.png"><img src="assets/views/record-setup-light.png" alt="Torwächter Record Setup sheet in Light mode showing Claude for Mac preset, Audit capture policy, collapsible advanced HTTPS options, and scoped launch command." width="740" height="700" loading="lazy"></a>
+            <a class="shot-dark" href="assets/views/record-setup-dark.png"><img src="assets/views/record-setup-dark.png" alt="Torwächter Record Setup sheet in Dark mode showing Claude for Mac preset, Audit capture policy, collapsible advanced HTTPS options, and scoped launch command." width="740" height="700" loading="lazy"></a>
+            <figcaption>Guided Record Setup sheet with explicit consent boundaries and one-click scoped console launch.</figcaption>
           </figure>
         </section>
 
@@ -168,27 +198,30 @@
 
     <section class="wrap quick" id="start" aria-labelledby="quick-heading">
       <div>
-        <h2 id="quick-heading">Build and run on macOS</h2>
-        <p>Requires macOS 15+, Xcode Command Line Tools, CMake, Python 3, and a stable <a href="https://rustup.rs">Rust</a> toolchain. Primary release target is Apple Silicon.</p>
-        <p>Point one consenting test client at <code>http://127.0.0.1:8877</code>, then press <strong>Ctrl-C</strong> to drain active connections and flush SQLCipher cleanly.</p>
-        <p>Run <code>swift run Torwaechter</code> for the native inspector, or <code>scripts/package-local.sh</code> to build an ad-hoc signed app bundle. <a href="guide.html">Open the full user guide</a></p>
+        <h2 id="quick-heading">Install or build on macOS</h2>
+        <p>Download the signed and Apple-notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest">Torwächter 0.2.0 app</a> for Apple Silicon macOS 15+, verify its checksum and signature, and move <code>Torwaechter.app</code> to <code>/Applications/</code>.</p>
+        <p>Or build from source with Xcode, CMake, Python 3, and a stable <a href="https://rustup.rs">Rust</a> toolchain. Point one consenting test client at <code>http://127.0.0.1:8877</code>, then press <strong>Ctrl-C</strong> (or click <strong>Stop</strong>) to drain and flush SQLCipher cleanly.</p>
+        <p><a href="guide.html">Open the full user guide</a></p>
       </div>
       <div class="terminal">
         <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
-        <pre><code>git clone https://github.com/HendrikReh/torwaechter.git
-cd torwaechter
-export MACOSX_DEPLOYMENT_TARGET=15.0 CARGO_TARGET_DIR="$PWD/target"
-cargo build --locked
-target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile audit
+        <pre><code># Verify the notarized macOS release archive
+shasum -a 256 -c SHA256SUMS --ignore-missing
+ditto -x -k Torwaechter-v0.2.0-macos-arm64.zip /tmp/torwaechter-unpack
+spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
 
-# Launch the native SwiftUI inspector
-swift run Torwaechter</code></pre>
+# Or build &amp; run from source
+git clone https://github.com/HendrikReh/torwaechter.git &amp;&amp; cd torwaechter
+export MACOSX_DEPLOYMENT_TARGET=15.0 CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked &amp;&amp; swift run Torwaechter</code></pre>
       </div>
     </section>
 
     <section id="docs" class="wrap docs" aria-labelledby="docs-heading">
       <h2 id="docs-heading">Documentation</h2>
       <div class="links">
+        <a href="https://github.com/HendrikReh/torwaechter/releases/latest">Latest release (v0.2.0)</a>
+        <a href="https://github.com/HendrikReh/torwaechter/blob/master/CHANGELOG.md">Changelog</a>
         <a href="guide.html">User guide (web)</a>
         <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/user-guide.md">User guide (Markdown)</a>
         <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/developer-guide.md">Developer guide</a>

@@ -1,10 +1,31 @@
 # Torwächter
 
-Local privacy auditing for applications you control on macOS 15+. The Rust CLI binds to IPv4 loopback. It never sets a system proxy or installs a trusted certificate.
+Local, consent-based HTTP and HTTPS privacy auditing for applications you control on macOS 15+. The Rust CLI binds strictly to IPv4 loopback (`127.0.0.1`). It never sets a system proxy or installs a trusted certificate.
 
-**Documentation:** [Website](https://hendrikreh.github.io/torwaechter/) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Local validation](LOCAL-VALIDATION.md)
+**Links:** [Website](https://hendrikreh.github.io/torwaechter/) · [Download v0.2.0 (macOS Apple Silicon)](https://github.com/HendrikReh/torwaechter/releases/latest) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
-## Build and run
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/views/visualize-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="site/assets/views/visualize-light.png">
+    <img src="site/assets/views/visualize-light.png" alt="Torwächter Visualize dashboard showing directional host flow, bidirectional timeline, live in-flight bytes, and direct-socket bypass alerts." width="100%">
+  </picture>
+</p>
+
+## Install on macOS (Apple Silicon)
+
+Download the signed and notarized `Torwaechter-v0.2.0-macos-arm64.zip` from the [latest release](https://github.com/HendrikReh/torwaechter/releases/latest), verify its checksum and Apple notarization, unpack the archive, and move `Torwaechter.app` into `/Applications/`:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+ditto -x -k Torwaechter-v0.2.0-macos-arm64.zip /tmp/torwaechter-unpack
+codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
+spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
+```
+
+`Torwaechter.app` bundles both the SwiftUI inspector and `torwaechter-cli`, plus the optional Network Extension (`de.hendrikreh.torwaechter.flow`) ready for explicit user activation once installed in `/Applications/`.
+
+## Build and run from source
 
 Use stable Rust, Xcode command line tools, CMake, and Python 3 for the local integration suite.
 
@@ -25,6 +46,8 @@ For failed client TLS negotiations, `list` includes a bounded `tls_failure` cate
 ```sh
 target/debug/torwaechter --db "$HOME/torwaechter.db" list --filter 'method == GET and host endswith "example.test"'
 target/debug/torwaechter --db "$HOME/torwaechter.db" list --session SESSION_ID
+target/debug/torwaechter --db "$HOME/torwaechter.db" stats --session SESSION_ID --bucket-ms 5000
+target/debug/torwaechter --db "$HOME/torwaechter.db" sockets --app "Claude Code"
 target/debug/torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 ```
 
@@ -72,13 +95,21 @@ Licensed under Apache-2.0.
 
 ## Native inspector
 
-After building the CLI, run `swift run Torwaechter` from the checkout. Use Record to review the profile and destinations before starting. The port shown in the status bar is the proxy for your test client. Pause freezes the view while recording continues. The app reads up to 250 recent matching exchanges, supports saved local filters, and stores sessions under `~/Library/Application Support/Torwaechter`. Saved filter strings are in user preferences, so avoid sensitive values there. Run `swift test` to exercise the Swift data model.
+Open `/Applications/Torwaechter.app` (or run `swift run Torwaechter` from a source checkout after building the CLI). The main window guides the full local auditing flow with contextual `?` help popovers, tooltips, and a toolbar Light/Dark theme toggle:
+
+* **Record Setup (⌘R):** Presets for **Claude for Mac** (default, using `--leaf-out` and `--tunnel-without-user-agent`), **Claude Code (CLI)** (using `--ca-out`), and **Custom / Pick App…**, with inline profile explanations, collapsible advanced HTTPS options, one-click **Copy Launch Command**, and **Start & Launch in Console**.
+* **Visualize:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel), mirrored bidirectional timeline with clickable finding and error markers, live in-flight byte counters (`--live-progress`), a 24-hour session certificate expiry warning banner, and a privilege-free `libproc` **Bypass alert** (`torwaechter sockets`) highlighting direct HTTPS (443) and DNS (53) connections outside the proxy.
+* **Exchanges & Detail Inspector:** Filterable table of up to 250 recent matching exchanges paired with a 3-tab inspector (**What Left** with a collapsible 78-field Sift fingerprinting baseline grid, **Connection & Trust** with highlighted TLS/tunnel failure evidence, and **Raw JSON**). **Freeze feed** pauses display updates while recording continues.
+* **Compare & Reports:** Side-by-side session delta cards, clickable newly contacted host filters, host delta chart, route-grouped field stability badges, and a two-step **Preview Sanitized → Save Export…** workflow.
+* **Scoped Terminal & About:** Built-in PTY-backed **Terminal** tab and resizable split drawer for launching scoped commands in-app (or handing off to `Terminal.app`), plus an **About Torwächter** dialog with version, hardware/CLI diagnostics, and one-click **Copy details**.
+
+Sessions are stored under `~/Library/Application Support/Torwaechter`. Saved filter strings are kept in user preferences, so avoid putting sensitive values there. Run `swift test` to exercise the Swift data model and offscreen UI snapshots.
 
 ## Optional network extension
 
-The connection monitor requires a provisioned application and provider. Use the menu bar to activate, select each signed app or helper, start, refresh and stop. An update to the selected binary requires a new selection. The scope requires matching signing identifier, build hash and user ID. Missing identity is excluded. Connections continue through macOS unchanged. The monitor holds up to 200 connection starts in memory and shows an overflow count. It has no visibility into payloads or completion. A UDP connection alone cannot establish QUIC use.
+The connection monitor requires a signed, provisioned application and provider installed under `/Applications/` (included in the notarized macOS release or built locally with `WITH_EXTENSION=1`). Click the **Connection monitor** toolbar button (or open it from the menu bar) to activate the system extension, pick signed apps (automatically discovering nested helper bundles such as Chromium and Electron helpers), start, refresh, and stop. An update to a selected binary requires a new selection. The scope requires matching signing identifier, build hash, and user ID; missing identity is excluded.
 
-The explicit proxy operates independently. The monitor does not redirect an application into it. Extension activation requires Apple provisioning profiles for the host and provider, signing, installation under Applications and user approval.
+Connections continue through macOS unchanged. The provider observes both TCP and UDP/QUIC (`NEAppProxyUDPFlowHandling`) connection starts (up to 200 in memory with an overflow counter) and never inspects payloads or redirects traffic into the explicit proxy. A UDP connection alone cannot establish QUIC use.
 
 ## Privacy evidence
 

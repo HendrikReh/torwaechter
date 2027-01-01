@@ -46,7 +46,7 @@
       <details open>
         <summary class="eyebrow">On this page</summary>
         <ol>
-          <li><a href="#install">Build and start</a></li>
+          <li><a href="#install">Download or build</a></li>
           <li><a href="#profiles">Recording profiles</a></li>
           <li><a href="#https">Explicit HTTPS inspection</a></li>
           <li><a href="#mixed-clients">Mixed clients &amp; shutdown</a></li>
@@ -68,8 +68,16 @@
       <div class="callout"><strong>Explicit consent only.</strong> Torwächter binds strictly to <code>127.0.0.1</code>. It never changes system proxy settings, installs trusted certificates, or bypasses certificate pinning. Only inspect software and accounts you are authorized to test.</div>
 
       <section id="install">
-        <h2>Build and start</h2>
-        <p>You need macOS 15+, Xcode Command Line Tools, CMake, Python 3, and a current stable <a href="https://rustup.rs">Rust</a> toolchain. The primary release target is Apple Silicon.</p>
+        <h2>Download or build on macOS</h2>
+        <p>For Apple Silicon macOS 15+, download the signed and notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest"><code>Torwaechter-v0.2.0-macos-arm64.zip</code></a> and <code>SHA256SUMS</code>, verify the checksum and Apple notarization, and move <code>Torwaechter.app</code> into <code>/Applications/</code>:</p>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code>shasum -a 256 -c SHA256SUMS --ignore-missing
+ditto -x -k Torwaechter-v0.2.0-macos-arm64.zip /tmp/torwaechter-unpack
+codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
+spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app</code></pre>
+        </div>
+        <p>To build from source instead, you need macOS 15+, Xcode, CMake, Python 3, and a current stable <a href="https://rustup.rs">Rust</a> toolchain:</p>
         <div class="terminal">
           <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
           <pre><code>git clone https://github.com/HendrikReh/torwaechter.git
@@ -79,7 +87,7 @@ cargo build --locked
 target/debug/torwaechter --db "$HOME/torwaechter.db" record --profile audit</code></pre>
         </div>
         <p>The first output line is JSON containing the listening <code>port</code> (default <code>8877</code>) and <code>session</code> ID. Point a consenting client at <code>http://127.0.0.1:8877</code>, capture your scenario, restore the client’s routing, and press <strong>Ctrl-C</strong> to drain active connections and flush the database.</p>
-        <p>Run <code>swift run Torwaechter</code> to launch the native inspector, or <code>scripts/package-local.sh</code> to package an ad-hoc signed <code>Torwaechter.app</code> bundle under <code>target/dist/</code>.</p>
+        <p>Run <code>swift run Torwaechter</code> to launch the native inspector from source, or <code>scripts/package-local.sh</code> to package an ad-hoc signed <code>Torwaechter.app</code> bundle under <code>target/dist/</code>.</p>
       </section>
 
       <section id="profiles">
@@ -170,13 +178,15 @@ torwaechter --db "$HOME/torwaechter.db" list --filter 'text matches "beacon"'</c
       </section>
 
       <section id="audit">
-        <h2>Audit &amp; compare</h2>
+        <h2>Audit, stats, sockets &amp; compare</h2>
         <div class="terminal">
           <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
-          <pre><code>torwaechter --db "$HOME/torwaechter.db" audit --session SESSION_ID [--rules extra.json]
+          <pre><code>torwaechter --db "$HOME/torwaechter.db" stats --session SESSION_ID --bucket-ms 5000
+torwaechter sockets --app "Claude Code"
+torwaechter --db "$HOME/torwaechter.db" audit --session SESSION_ID [--rules extra.json]
 torwaechter --db "$HOME/torwaechter.db" compare FIRST_SESSION SECOND_SESSION</code></pre>
         </div>
-        <p><code>audit</code> matches built-in rules (<code>src/rules.json</code>) and optional local <code>--rules</code> offline, reporting up to 1,000 findings alongside coverage, <code>tls_failures</code>, <code>peer_closures</code>, and <code>tunnel_resets</code>. <code>compare</code> groups two sessions by route and classifies query keys as <code>added</code>, <code>removed</code>, <code>stable</code>, <code>changed</code>, or <code>withheld</code>.</p>
+        <p><code>stats</code> aggregates 100% of matching records into directional host bytes and time buckets. <code>sockets</code> checks live external outbound sockets opened by matching processes outside <code>127.0.0.1</code> via read-only macOS <code>libproc</code> without opening the database or touching Keychain. <code>audit</code> matches built-in rules (<code>src/rules.json</code>) and optional local <code>--rules</code> offline, reporting up to 1,000 findings alongside coverage, <code>tls_failures</code>, <code>peer_closures</code>, and <code>tunnel_resets</code>. <code>compare</code> groups two sessions by route and classifies query keys as <code>added</code>, <code>removed</code>, <code>stable</code>, <code>changed</code>, or <code>withheld</code>.</p>
       </section>
 
       <section id="export">
@@ -207,8 +217,14 @@ torwaechter --db "$HOME/torwaechter.db" plugin analyzer.wasm --session ID</code>
 
       <section id="inspector">
         <h2>Native inspector &amp; optional connection monitor</h2>
-        <p>Launch the SwiftUI app with <code>swift run Torwaechter</code> or build a local bundle via <code>scripts/package-local.sh</code>. The main window offers three coordinated modes — <strong>Visualize</strong> (Swift Charts directional host flow, mirrored timeline, live in-flight pill, and privilege-free <code>libproc</code> direct-bypass counter), <strong>Exchanges</strong> (filterable table plus a 3-tab detail inspector with a 78-field fingerprinting baseline grid), and <strong>Compare</strong> (session deltas and field-stability badges). Use <strong>Record</strong> (⌘R) for scoped presets (defaulting to Claude for Mac with <code>--leaf-out</code>, plus Claude Code CLI with <code>--ca-out</code> or custom apps) with one-click terminal launch, and switch Light/Dark themes from the toolbar or menu bar.</p>
-        <p>The optional Network Extension connection monitor requires Apple provisioning profiles and user approval (<code>WITH_EXTENSION=1</code>). It observes connection starts for specifically selected signed binaries without redirecting traffic into the proxy.</p>
+        <p>Open <code>/Applications/Torwaechter.app</code> (or run <code>swift run Torwaechter</code> from source). The main window includes 16 interactive <code>?</code> help popovers, tooltips, a toolbar Light/Dark theme toggle, an <strong>About Torwächter</strong> diagnostic dialog, and four coordinated modes:</p>
+        <ul>
+          <li><strong>Visualize:</strong> Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel), mirrored bidirectional timeline with clickable finding and error markers, live in-flight pill, 24-hour session certificate expiry warning banner, and a privilege-free <code>libproc</code> <strong>Bypass alert</strong>.</li>
+          <li><strong>Exchanges:</strong> Filterable table (with HTTP method badges, <strong>Freeze feed / Resume feed</strong>, and saved filter management) paired with a 3-tab detail inspector (<strong>What Left</strong> with collapsible 78-field Sift fingerprinting baseline grid, <strong>Connection &amp; Trust</strong> with highlighted failure evidence, and <strong>Raw JSON</strong>).</li>
+          <li><strong>Compare:</strong> Side-by-side session delta cards, <code>A ↔ B</code> swap button, clickable newly contacted host filters, host delta chart, and route-grouped field-stability badges.</li>
+          <li><strong>Terminal (Scoped Console) &amp; Record Setup (⌘R):</strong> Presets defaulting to <strong>Claude for Mac</strong> (<code>--leaf-out</code> + <code>--tunnel-without-user-agent</code>), plus <strong>Claude Code (CLI)</strong> (<code>--ca-out</code>) and custom apps, launching directly in the built-in PTY console tab or split drawer.</li>
+        </ul>
+        <p>Click the <strong>Connection monitor</strong> toolbar button (or menu bar item) for the optional Network Extension included in the notarized app bundle (requires installation under <code>/Applications/</code> and explicit approval in System Settings). Selecting a signed app automatically discovers nested helper binaries (such as Chrome and Electron helpers) and observes TCP and UDP/QUIC connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.</p>
       </section>
 
       <section id="developers">
