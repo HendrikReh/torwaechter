@@ -35,7 +35,15 @@ impl Filter {
             let mut words = part.splitn(3, ' ');
             let field = words.next().unwrap();
             let op = words.next().unwrap_or("");
-            let value = words.next().unwrap_or("").trim_matches('"');
+            let raw = words.next().unwrap_or("");
+            // A fully quoted value may escape embedded quotes as \".
+            let unescaped;
+            let value = if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+                unescaped = raw[1..raw.len() - 1].replace("\\\"", "\"");
+                unescaped.as_str()
+            } else {
+                raw.trim_matches('"')
+            };
             let number = match field {
                 "response.status" | "duration" | "response.size" | "request.size" => {
                     ensure!(
@@ -147,6 +155,35 @@ impl Filter {
         })
     }
 }
+#[test]
+fn quoted_values_unescape_embedded_quotes() {
+    let quoted = Exchange {
+        client: Some(crate::policy::ClientInfo {
+            app: "Say \"Hi\"".into(),
+            process: "say".into(),
+            pid: 1,
+        }),
+        ..Default::default()
+    };
+    assert!(
+        Filter::parse(r#"app == "say \"hi\"""#)
+            .unwrap()
+            .matches(&quoted)
+    );
+    assert!(
+        Filter::parse(r#"app == "Claude Code""#)
+            .unwrap()
+            .matches(&Exchange {
+                client: Some(crate::policy::ClientInfo {
+                    app: "Claude Code".into(),
+                    process: "claude".into(),
+                    pid: 2,
+                }),
+                ..Default::default()
+            })
+    );
+}
+
 #[test]
 fn compound() {
     let r = Exchange {
