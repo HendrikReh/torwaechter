@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 : "${APP:?}" "${TEAM_ID:?}" "${APP_PROFILE:?}" "${FLOW_PROFILE:?}" "${SIGN_IDENTITY:?}"
-ext="$APP/Contents/Library/SystemExtensions/org.torwaechter.app.flow.systemextension"
+ext="$APP/Contents/Library/SystemExtensions/de.hendrikreh.torwaechter.flow.systemextension"
 mkdir -p "$ext/Contents/MacOS"
 cp .build/release/FlowProvider "$ext/Contents/MacOS/"
 sed "s/\$(TeamIdentifierPrefix)/$TEAM_ID./g" Packaging/FlowInfo.plist > "$ext/Contents/Info.plist"

@@ -122,6 +122,14 @@ Builds release Rust and Swift binaries, bundles `torwaechter-cli` inside `Torwae
 
 ### Signed, Extension-Enabled, and Notarized Builds
 
+Run the interactive setup wizard once to store your Developer ID identity, `notarytool` Keychain profile, and Network Extension provisioning profiles (saved outside Git in `~/.config/torwaechter/release.env` and macOS Keychain):
+
+```sh
+scripts/setup-signing-wizard.sh
+```
+
+Or invoke `scripts/package-local.sh` directly:
+
 ```sh
 SIGN_IDENTITY="Developer ID Application: ..." \
 WITH_EXTENSION=1 \

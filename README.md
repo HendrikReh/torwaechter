@@ -106,7 +106,7 @@ Use `text matches example` for indexed token search over the stored summary. Use
 
 ### Distribution configuration
 
-For a Developer ID build set SIGN_IDENTITY explicitly. To package the extension also set WITH_EXTENSION=1, TEAM_ID, APP_PROFILE and FLOW_PROFILE to the matching team and provisioning files. Set NOTARY_PROFILE only when submitting to Apple is intended. This opt-in path uses the Keychain profile with notarytool, staples the accepted app and writes a separate archive. Verify installation on a clean Mac before distributing. The HEAD formula under Formula is for the CLI in a Homebrew tap with repository access.
+For a Developer ID build set SIGN_IDENTITY explicitly, or run `scripts/setup-signing-wizard.sh` to configure Developer ID signing, notarization, and optional Network Extension provisioning profiles step by step. To package the extension also set WITH_EXTENSION=1, TEAM_ID, APP_PROFILE and FLOW_PROFILE to the matching team and provisioning files. Set NOTARY_PROFILE only when submitting to Apple is intended. This opt-in path uses the Keychain profile with notarytool, staples the accepted app and writes a separate archive. Verify installation on a clean Mac before distributing. The HEAD formula under Formula is for the CLI in a Homebrew tap with repository access.
 
 ### Operational limits
 

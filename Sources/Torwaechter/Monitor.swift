@@ -5,7 +5,7 @@ import Security
 @preconcurrency import SystemExtensions
 
 @MainActor final class Monitor: NSObject, ObservableObject, @preconcurrency OSSystemExtensionRequestDelegate {
-    static let identifier = "org.torwaechter.app.flow"
+    static let identifier = "de.hendrikreh.torwaechter.flow"
     @Published var scopes:[Scope] = []
     @Published var info = "Select each signed app or helper explicitly."
     private var manager: NETransparentProxyManager?
