@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Wizard Steps & Preferences
 
@@ -15,10 +16,10 @@ enum WizardStep: Int, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .target: "Target & Mode"
+        case .target: "Choose What to Monitor"
         case .preflight: "Environment Preflight"
-        case .capture: "What to Capture"
-        case .consent: "Consent & Scope Review"
+        case .capture: "Capture Policy & Hosts"
+        case .consent: "Consent, Profile & Save"
         case .launch: "Launch & Live Check"
         }
     }
@@ -28,7 +29,7 @@ enum WizardStep: Int, CaseIterable, Identifiable, Sendable {
         case .target: "Target"
         case .preflight: "Preflight"
         case .capture: "Capture"
-        case .consent: "Consent"
+        case .consent: "Consent & Save"
         case .launch: "Launch"
         }
     }
@@ -75,191 +76,115 @@ enum WizardPreferences: Sendable {
     }
 }
 
-// MARK: - Wizard Target Modes & Capture Presets
+// MARK: - Universal Target Selection & Capture Presets
 
-enum WizardTargetMode: String, CaseIterable, Identifiable, Sendable {
-    case claudeCodeAudit
-    case claudeCodeQuickAPI
-    case claudeDesktop
+enum WizardTargetSelection: Equatable, Hashable, Sendable {
+    case general(AppTargetKind)
+    case starterTemplate(StarterTemplate)
 
-    var id: String { rawValue }
-
-    var title: String {
+    var targetKind: AppTargetKind {
         switch self {
-        case .claudeCodeAudit: "Claude Code CLI — Complete Privacy Audit"
-        case .claudeCodeQuickAPI: "Claude Code CLI — Quick API Mode"
-        case .claudeDesktop: "Claude for Mac (Electron)"
+        case .general(let kind):
+            return kind
+        case .starterTemplate(let template):
+            return template.makeProfile().targetKind
+        }
+    }
+
+    var starterTemplate: StarterTemplate? {
+        if case .starterTemplate(let template) = self {
+            return template
+        }
+        return nil
+    }
+
+    var isStarterTemplate: Bool {
+        starterTemplate != nil
+    }
+
+    var displayTitle: String {
+        switch self {
+        case .general(let kind): kind.title
+        case .starterTemplate(let template): template.title
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .claudeCodeAudit: "Claude Code (Complete Audit)"
-        case .claudeCodeQuickAPI: "Claude Code (Quick API)"
-        case .claudeDesktop: "Claude for Mac (Electron)"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .claudeCodeAudit:
-            "Captures prompts, tool calls, telemetry, Statsig feature flags, Sentry error reports, and external MCP or web calls."
-        case .claudeCodeQuickAPI:
-            "Instant setup with zero TLS certificates — inspects Anthropic Messages API turns and SSE responses cleanly via ANTHROPIC_BASE_URL."
-        case .claudeDesktop:
-            "Inspects HTTPS beacons and API traffic from a scoped Electron instance while relaying unattributed pinned sockets as byte-count tunnels."
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .claudeCodeAudit: "terminal.fill"
-        case .claudeCodeQuickAPI: "bolt.horizontal.fill"
-        case .claudeDesktop: "desktopcomputer"
-        }
-    }
-
-    var isRecommended: Bool {
-        self == .claudeCodeAudit
-    }
-
-    var comparisonTags: [String] {
-        switch self {
-        case .claudeCodeAudit:
-            ["Forward Proxy", "24h Ephemeral Cert", "Telemetry & MCP"]
-        case .claudeCodeQuickAPI:
-            ["Reverse Proxy", "Zero Certs", "Messages API & SSE"]
-        case .claudeDesktop:
-            ["Electron", "Direct Leaf Cert", "Tunnels + Beacons"]
-        }
-    }
-
-    var accentColor: Color {
-        switch self {
-        case .claudeCodeAudit: .accentColor
-        case .claudeCodeQuickAPI: .green
-        case .claudeDesktop: .orange
-        }
-    }
-
-    var launchPreset: LaunchPresetKind {
-        switch self {
-        case .claudeCodeAudit, .claudeCodeQuickAPI: .claudeCode
-        case .claudeDesktop: .claudeDesktop
-        }
-    }
-
-    var proxyMode: ProxyMode {
-        switch self {
-        case .claudeCodeAudit, .claudeDesktop: .forward
-        case .claudeCodeQuickAPI: .reverse
-        }
-    }
-
-    var certMode: CertMode {
-        switch self {
-        case .claudeCodeAudit, .claudeCodeQuickAPI: .ca
-        case .claudeDesktop: .leaf
-        }
-    }
-
-    var reverseUpstream: String {
-        "https://api.anthropic.com"
-    }
-
-    var defaultHosts: String {
-        switch self {
-        case .claudeCodeAudit:
-            "api.anthropic.com,claude.ai,s-cdn.anthropic.com,a-cdn.anthropic.com,statsig.anthropic.com,o1158394.ingest.sentry.io"
-        case .claudeCodeQuickAPI:
-            ""
-        case .claudeDesktop:
-            "api.anthropic.com,claude.ai,s-cdn.anthropic.com,a-cdn.anthropic.com"
-        }
-    }
-
-    var tunnelWithoutUA: String {
-        switch self {
-        case .claudeCodeAudit, .claudeCodeQuickAPI: ""
-        case .claudeDesktop: "api.anthropic.com"
-        }
-    }
-
-    var appLabel: String {
-        switch self {
-        case .claudeCodeAudit, .claudeCodeQuickAPI: "Claude Code"
-        case .claudeDesktop: "Claude"
+        case .general(let kind): kind.shortTitle
+        case .starterTemplate(let template):
+            switch template {
+            case .claudeCodeAudit: "Claude Code CLI"
+            case .claudeCodeQuickAPI: "Claude Code (Quick API)"
+            case .claudeDesktop: "Claude for Mac"
+            }
         }
     }
 }
 
 enum WizardCapturePreset: String, CaseIterable, Identifiable, Sendable {
+    case safeDiscovery
     case privacyAudit
-    case fullLLMDebug
-    case metadataOnly
+    case fullDebugging
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .safeDiscovery: "Safe Discovery (Metadata / Tunnels)"
         case .privacyAudit: "Privacy Audit"
-        case .fullLLMDebug: "Full LLM Debugging"
-        case .metadataOnly: "Metadata Only"
+        case .fullDebugging: "Full Debugging"
         }
     }
 
     var subtitle: String {
         switch self {
+        case .safeDiscovery:
+            "Zero TLS certificates needed. Observes plain HTTP and relays HTTPS as encrypted CONNECT tunnels — opt any discovered host into inspection later with one click."
         case .privacyAudit:
             "Captures hosts, paths, headers, and privacy/fingerprinting findings while redacting credentials, tokens, and Audit JSON leaf values."
-        case .fullLLMDebug:
-            "Stores full prompts, system instructions, tool calls, and SSE responses locally in the encrypted SQLCipher database."
-        case .metadataOnly:
-            "Zero payload body capture — records hosts, HTTP methods, status codes, timings, and byte counts only."
+        case .fullDebugging:
+            "Stores full headers, query values, and request/response bodies locally in the encrypted SQLCipher database for deep debugging."
         }
     }
 
     var systemImage: String {
         switch self {
+        case .safeDiscovery: "safari"
         case .privacyAudit: "shield.lefthalf.filled"
-        case .fullLLMDebug: "doc.text.magnifyingglass"
-        case .metadataOnly: "chart.bar.doc.horizontal"
+        case .fullDebugging: "doc.text.magnifyingglass"
         }
-    }
-
-    var isRecommended: Bool {
-        self == .privacyAudit
     }
 
     var profile: String {
         switch self {
+        case .safeDiscovery: "metadata"
         case .privacyAudit: "audit"
-        case .fullLLMDebug: "developer"
-        case .metadataOnly: "metadata"
+        case .fullDebugging: "developer"
         }
     }
 
     var redactionEnabled: Bool {
         switch self {
+        case .safeDiscovery: true
         case .privacyAudit: true
-        case .fullLLMDebug: false
-        case .metadataOnly: true
+        case .fullDebugging: false
         }
     }
 
     var tags: [String] {
         switch self {
+        case .safeDiscovery: ["no certs", "tunnels + HTTP", "profile: metadata"]
         case .privacyAudit: ["profile: audit", "redaction: on"]
-        case .fullLLMDebug: ["profile: developer", "redaction: off (local DB)"]
-        case .metadataOnly: ["profile: metadata", "no bodies"]
+        case .fullDebugging: ["profile: developer", "redaction: off (local DB)"]
         }
     }
 
     var accentColor: Color {
         switch self {
+        case .safeDiscovery: .teal
         case .privacyAudit: .accentColor
-        case .fullLLMDebug: .purple
-        case .metadataOnly: .teal
+        case .fullDebugging: .purple
         }
     }
 }
@@ -267,32 +192,96 @@ enum WizardCapturePreset: String, CaseIterable, Identifiable, Sendable {
 // MARK: - Pure Testable Wizard Configuration
 
 struct WizardConfiguration: Sendable, Equatable {
-    var targetMode: WizardTargetMode = .claudeCodeAudit
-    var capturePreset: WizardCapturePreset = .privacyAudit
-    var port: String = String(WizardPreflightChecker.defaultPort)
+    var targetSelection: WizardTargetSelection
+    var targetPath: String
+    var appendElectronProxyFlag: Bool
+    var proxyMode: ProxyMode
+    var reverseUpstream: String
+    var capturePreset: WizardCapturePreset
+    var port: String
     var inspectedHosts: String
+    var certMode: CertMode
+    var tunnelWithoutUA: String
+    var profileName: String
+    var saveProfile: Bool
 
     init(
-        targetMode: WizardTargetMode = .claudeCodeAudit,
-        capturePreset: WizardCapturePreset = .privacyAudit,
+        targetSelection: WizardTargetSelection = .general(.macOSApp),
+        targetPath: String? = nil,
+        appendElectronProxyFlag: Bool? = nil,
+        proxyMode: ProxyMode? = nil,
+        reverseUpstream: String? = nil,
+        capturePreset: WizardCapturePreset? = nil,
         port: String = String(WizardPreflightChecker.defaultPort),
-        inspectedHosts: String? = nil
+        inspectedHosts: String? = nil,
+        certMode: CertMode? = nil,
+        tunnelWithoutUA: String? = nil,
+        profileName: String? = nil,
+        saveProfile: Bool = true
     ) {
-        self.targetMode = targetMode
-        self.capturePreset = capturePreset
+        self.targetSelection = targetSelection
         self.port = port
-        self.inspectedHosts = inspectedHosts ?? targetMode.defaultHosts
+        self.saveProfile = saveProfile
+
+        switch targetSelection {
+        case .general(let kind):
+            self.targetPath = targetPath ?? ""
+            self.appendElectronProxyFlag = appendElectronProxyFlag ?? false
+            self.proxyMode = proxyMode ?? .forward
+            self.reverseUpstream = reverseUpstream ?? ""
+            self.capturePreset = capturePreset ?? .safeDiscovery
+            self.inspectedHosts = inspectedHosts ?? ""
+            self.certMode = certMode ?? .ca
+            self.tunnelWithoutUA = tunnelWithoutUA ?? ""
+            self.profileName = profileName ?? Self.suggestedProfileName(
+                for: .general(kind),
+                targetPath: targetPath ?? ""
+            )
+
+        case .starterTemplate(let template):
+            let draft = template.makeProfile(port: port)
+            self.targetPath = targetPath ?? draft.targetPath
+            self.appendElectronProxyFlag = appendElectronProxyFlag ?? draft.appendElectronProxyFlag
+            self.proxyMode = proxyMode ?? draft.proxyMode
+            self.reverseUpstream = reverseUpstream ?? draft.reverseUpstream
+            self.capturePreset = capturePreset ?? .privacyAudit
+            self.inspectedHosts = inspectedHosts ?? draft.hosts
+            self.certMode = certMode ?? draft.certMode
+            self.tunnelWithoutUA = tunnelWithoutUA ?? draft.tunnelWithoutUA
+            self.profileName = profileName ?? Self.suggestedProfileName(
+                for: .starterTemplate(template),
+                targetPath: draft.targetPath
+            )
+        }
+    }
+
+    init(from profile: AppProfile) {
+        self.targetSelection = .general(profile.targetKind)
+        self.targetPath = profile.targetPath
+        self.appendElectronProxyFlag = profile.appendElectronProxyFlag
+        self.proxyMode = profile.proxyMode
+        self.reverseUpstream = profile.reverseUpstream
+        if profile.isSafeDiscoveryMode && profile.captureProfile == "metadata" {
+            self.capturePreset = .safeDiscovery
+        } else if profile.captureProfile == "developer" && !profile.redactionEnabled {
+            self.capturePreset = .fullDebugging
+        } else {
+            self.capturePreset = .privacyAudit
+        }
+        self.port = profile.port
+        self.inspectedHosts = profile.hosts
+        self.certMode = profile.certMode
+        self.tunnelWithoutUA = profile.tunnelWithoutUA
+        self.profileName = profile.name
+        self.saveProfile = true
+    }
+
+    var targetKind: AppTargetKind {
+        targetSelection.targetKind
     }
 
     var normalizedPort: String {
-        let trimmed = port.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let parsed = UInt16(trimmed),
-              parsed > 0 else {
-            return String(WizardPreflightChecker.defaultPort)
-        }
-        return String(parsed)
+        AppProfile.canonicalPort(port)
     }
 
     var portNumber: UInt16 {
@@ -300,7 +289,7 @@ struct WizardConfiguration: Sendable, Equatable {
     }
 
     var effectiveHosts: String {
-        if targetMode.proxyMode == .reverse {
+        if proxyMode == .reverse {
             return ""
         }
         return inspectedHosts.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -314,54 +303,136 @@ struct WizardConfiguration: Sendable, Equatable {
             .count
     }
 
-    /// Applies this wizard configuration to a `Recorder` without spawning any subprocesses.
+    var isSafeDiscoveryMode: Bool {
+        proxyMode == .forward && inspectedHostCount == 0
+    }
+
+    var resolvedProfileName: String {
+        let trimmed = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return Self.suggestedProfileName(for: targetSelection, targetPath: targetPath)
+    }
+
+    static func suggestedProfileName(
+        for selection: WizardTargetSelection,
+        targetPath: String,
+        inspection: TargetInspectionResult? = nil
+    ) -> String {
+        if case .starterTemplate = selection {
+            return selection.shortTitle
+        }
+
+        let trimmedPath = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch selection.targetKind {
+        case .macOSApp:
+            if let name = inspection?.displayName, !name.isEmpty, name != "macOS Application" {
+                return name
+            }
+            if !trimmedPath.isEmpty {
+                let url = URL(fileURLWithPath: trimmedPath)
+                let base = url.deletingPathExtension().lastPathComponent
+                if !base.isEmpty { return base }
+            }
+            return "macOS App"
+
+        case .cliCommand:
+            if let name = inspection?.displayName, !name.isEmpty, name != "CLI Tool" {
+                return name
+            }
+            if !trimmedPath.isEmpty {
+                let token = trimmedPath
+                    .split(whereSeparator: { $0.isWhitespace })
+                    .first
+                    .map(String.init) ?? trimmedPath
+                let cleaned = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                let last = URL(fileURLWithPath: cleaned).lastPathComponent
+                if !last.isEmpty { return last }
+            }
+            return "CLI Tool"
+
+        case .genericProxy:
+            return "Local Proxy"
+        }
+    }
+
+    /// Converts this wizard configuration into an `AppProfile` ready for persistence or in-memory use.
+    func makeAppProfile(id: UUID = UUID()) -> AppProfile {
+        AppProfile(
+            id: id,
+            name: resolvedProfileName,
+            targetKind: targetKind,
+            targetPath: targetKind == .genericProxy ? "" : targetPath.trimmingCharacters(in: .whitespacesAndNewlines),
+            appendElectronProxyFlag: targetKind == .macOSApp && appendElectronProxyFlag,
+            proxyMode: proxyMode,
+            reverseUpstream: proxyMode == .reverse ? reverseUpstream.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            hosts: effectiveHosts,
+            certMode: certMode,
+            tunnelWithoutUA: proxyMode == .forward ? tunnelWithoutUA.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            captureProfile: capturePreset.profile,
+            redactionEnabled: capturePreset.redactionEnabled,
+            port: normalizedPort
+        )
+    }
+
+    /// Builds the scoped launch command preview for this configuration.
+    func scopedLaunchCommand(certPath: String?) -> String {
+        makeAppProfile().scopedLaunchCommand(certPath: certPath)
+    }
+
+    /// Applies this wizard configuration to a `Recorder` without spawning any subprocesses or auto-saving.
     @MainActor
     func applyConfiguration(to model: Recorder) {
-        model.selectedPreset = targetMode.launchPreset
-        model.proxyMode = targetMode.proxyMode
-        model.reverseUpstream = targetMode.reverseUpstream
+        model.activeProfileID = nil
+        model.selectedPreset = .custom
+        model.targetKind = targetKind
+        model.customTargetPath = targetKind == .genericProxy ? "" : targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.appendElectronProxyFlag = targetKind == .macOSApp && appendElectronProxyFlag
+        model.proxyMode = proxyMode
+        model.reverseUpstream = proxyMode == .reverse && !reverseUpstream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? reverseUpstream.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "https://api.anthropic.com"
         model.profile = capturePreset.profile
         model.redactionEnabled = capturePreset.redactionEnabled
         model.hosts = effectiveHosts
-        model.certMode = targetMode.certMode
-        model.tunnelWithoutUA = targetMode.tunnelWithoutUA
-        model.appLabel = targetMode.appLabel
+        model.certMode = certMode
+        model.tunnelWithoutUA = proxyMode == .forward ? tunnelWithoutUA.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        model.appLabel = resolvedProfileName
         model.port = normalizedPort
     }
 }
 
-/// Applies the selected wizard target mode, capture preset, port, and host list to a `Recorder`.
-@MainActor
-func applyConfiguration(
-    to model: Recorder,
-    targetMode: WizardTargetMode,
-    capturePreset: WizardCapturePreset,
-    port: String = String(WizardPreflightChecker.defaultPort),
-    inspectedHosts: String? = nil
-) {
-    let config = WizardConfiguration(
-        targetMode: targetMode,
-        capturePreset: capturePreset,
-        port: port,
-        inspectedHosts: inspectedHosts
-    )
-    config.applyConfiguration(to: model)
-}
+// MARK: - Universal 5-Step App Setup Wizard Sheet
 
-// MARK: - 5-Step Interactive Claude Code Monitoring Wizard Sheet
+typealias ClaudeCodeWizardSheet = AppSetupWizardSheet
 
-struct ClaudeCodeWizardSheet: View {
+struct AppSetupWizardSheet: View {
     @ObservedObject var model: Recorder
     @Binding var isPresented: Bool
     var onOpenConnectionMonitor: (() -> Void)?
     var onRunInConsole: (() -> Void)?
 
     @State private var step: WizardStep
-    @State private var targetMode: WizardTargetMode
+    @State private var targetSelection: WizardTargetSelection
+    @State private var appPathInput: String
+    @State private var cliCommandInput: String
+    @State private var appendElectronProxyFlag: Bool
+    @State private var proxyMode: ProxyMode
+    @State private var reverseUpstreamInput: String
     @State private var capturePreset: WizardCapturePreset
     @State private var portInput: String
     @State private var hostsInput: String
+    @State private var certMode: CertMode
+    @State private var tunnelWithoutUAInput: String
+    @State private var profileNameInput: String
+    @State private var hasEditedProfileName = false
+    @State private var saveAsProfile: Bool
+    @State private var savedProfileID: UUID?
+    @State private var didAutoApplyElectronDefaults = false
+
     @State private var preflightReport: WizardPreflightReport?
+    @State private var targetInspection: TargetInspectionResult?
     @State private var isCheckingPreflight = false
     @State private var baselineRowCount: Int?
     @State private var copiedCommand = false
@@ -377,9 +448,13 @@ struct ClaudeCodeWizardSheet: View {
         model: Recorder,
         isPresented: Binding<Bool>,
         initialStep: WizardStep = .target,
-        initialTargetMode: WizardTargetMode = .claudeCodeAudit,
-        initialCapturePreset: WizardCapturePreset = .privacyAudit,
+        initialTargetSelection: WizardTargetSelection = .general(.macOSApp),
+        initialTargetPath: String? = nil,
+        initialCapturePreset: WizardCapturePreset? = nil,
+        initialHosts: String? = nil,
+        initialProfileName: String? = nil,
         initialPreflightReport: WizardPreflightReport? = nil,
+        initialTargetInspection: TargetInspectionResult? = nil,
         initialBaselineRowCount: Int? = nil,
         autoStartOnStep5: Bool = true,
         onOpenConnectionMonitor: (() -> Void)? = nil,
@@ -394,40 +469,70 @@ struct ClaudeCodeWizardSheet: View {
         let startingPort = model.port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? String(WizardPreflightChecker.defaultPort)
             : model.port
+
+        let config = WizardConfiguration(
+            targetSelection: initialTargetSelection,
+            targetPath: initialTargetPath,
+            capturePreset: initialCapturePreset,
+            port: startingPort,
+            inspectedHosts: initialHosts,
+            profileName: initialProfileName
+        )
+
         self._step = State(initialValue: initialStep)
-        self._targetMode = State(initialValue: initialTargetMode)
-        self._capturePreset = State(initialValue: initialCapturePreset)
-        self._portInput = State(initialValue: startingPort)
-        self._hostsInput = State(initialValue: initialTargetMode.defaultHosts)
+        self._targetSelection = State(initialValue: config.targetSelection)
+        self._appPathInput = State(initialValue: config.targetKind == .macOSApp ? config.targetPath : "")
+        self._cliCommandInput = State(initialValue: config.targetKind == .cliCommand ? config.targetPath : "")
+        self._appendElectronProxyFlag = State(initialValue: config.appendElectronProxyFlag)
+        self._proxyMode = State(initialValue: config.proxyMode)
+        self._reverseUpstreamInput = State(initialValue: config.reverseUpstream.isEmpty ? "https://api.anthropic.com" : config.reverseUpstream)
+        self._capturePreset = State(initialValue: config.capturePreset)
+        self._portInput = State(initialValue: config.port)
+        self._hostsInput = State(initialValue: config.inspectedHosts)
+        self._certMode = State(initialValue: config.certMode)
+        self._tunnelWithoutUAInput = State(initialValue: config.tunnelWithoutUA)
+        self._profileNameInput = State(initialValue: config.profileName)
+        self._hasEditedProfileName = State(initialValue: initialProfileName != nil)
+        self._saveAsProfile = State(initialValue: config.saveProfile)
         self._preflightReport = State(initialValue: initialPreflightReport)
+        self._targetInspection = State(initialValue: initialTargetInspection)
         self._baselineRowCount = State(initialValue: initialBaselineRowCount)
+    }
+
+    private var activeTargetPath: String {
+        switch targetSelection.targetKind {
+        case .macOSApp: appPathInput
+        case .cliCommand: cliCommandInput
+        case .genericProxy: ""
+        }
     }
 
     private var currentConfiguration: WizardConfiguration {
         WizardConfiguration(
-            targetMode: targetMode,
+            targetSelection: targetSelection,
+            targetPath: activeTargetPath,
+            appendElectronProxyFlag: appendElectronProxyFlag,
+            proxyMode: proxyMode,
+            reverseUpstream: reverseUpstreamInput,
             capturePreset: capturePreset,
             port: portInput,
-            inspectedHosts: hostsInput
+            inspectedHosts: hostsInput,
+            certMode: certMode,
+            tunnelWithoutUA: tunnelWithoutUAInput,
+            profileName: profileNameInput,
+            saveProfile: saveAsProfile
         )
     }
 
     private var previewCertPath: String? {
-        guard targetMode.proxyMode == .forward, !currentConfiguration.effectiveHosts.isEmpty else {
+        guard proxyMode == .forward, !currentConfiguration.effectiveHosts.isEmpty else {
             return nil
         }
         return model.rootURL?.path ?? Engine.directory.appending(path: "<session-cert>.pem").path
     }
 
     private var previewLaunchCommand: String {
-        ScopedLauncher.launchCommand(
-            port: currentConfiguration.normalizedPort,
-            certPath: previewCertPath,
-            certMode: targetMode.certMode,
-            preset: targetMode.launchPreset,
-            customTarget: "",
-            proxyMode: targetMode.proxyMode
-        )
+        currentConfiguration.scopedLaunchCommand(certPath: previewCertPath)
     }
 
     private var liveLaunchCommand: String {
@@ -438,7 +543,7 @@ struct ClaudeCodeWizardSheet: View {
     }
 
     private var hasResolvedCertForLaunch: Bool {
-        targetMode.proxyMode == .reverse
+        proxyMode == .reverse
             || currentConfiguration.effectiveHosts.isEmpty
             || model.rootURL != nil
     }
@@ -458,7 +563,7 @@ struct ClaudeCodeWizardSheet: View {
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     switch step {
                     case .target:
                         step1TargetView
@@ -472,8 +577,8 @@ struct ClaudeCodeWizardSheet: View {
                         step5LaunchView
                     }
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(Color(nsColor: .windowBackgroundColor))
@@ -481,10 +586,10 @@ struct ClaudeCodeWizardSheet: View {
             Divider()
             wizardFooter
         }
-        .frame(minWidth: 740, idealWidth: 780, minHeight: 580, idealHeight: 600)
+        .frame(minWidth: 740, idealWidth: 760, minHeight: 580, idealHeight: 620)
         .preferredColorScheme(model.appearance.colorScheme)
         .onAppear {
-            if preflightReport == nil && (step == .preflight || step == .launch) {
+            if (preflightReport == nil || targetInspection == nil) && (step == .preflight || step == .launch) {
                 runPreflightCheck()
             }
             if step == .launch {
@@ -494,6 +599,13 @@ struct ClaudeCodeWizardSheet: View {
         .onChange(of: step) { _, newStep in
             if newStep == .preflight || (newStep == .launch && preflightReport == nil) {
                 runPreflightCheck()
+            }
+            if newStep == .consent && !hasEditedProfileName {
+                profileNameInput = WizardConfiguration.suggestedProfileName(
+                    for: targetSelection,
+                    targetPath: activeTargetPath,
+                    inspection: targetInspection
+                )
             }
             if newStep == .launch {
                 prepareLaunchStep()
@@ -514,11 +626,11 @@ struct ClaudeCodeWizardSheet: View {
     // MARK: - Pinned Header & Progress Stepper
 
     private var wizardHeader: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
                 TorwaechterLogoMark(size: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Claude Monitoring Setup")
+                    Text("App Monitoring Setup")
                         .font(.title3.weight(.semibold))
                     Text("Step \(step.stepNumber) of \(WizardStep.allCases.count) · \(step.title)")
                         .font(.callout)
@@ -535,9 +647,9 @@ struct ClaudeCodeWizardSheet: View {
 
             stepProgressBar
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
-        .padding(.bottom, 14)
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
         .background(.bar)
     }
 
@@ -577,6 +689,7 @@ struct ClaudeCodeWizardSheet: View {
                             .font(.caption.weight(isCurrent ? .semibold : .medium))
                             .foregroundStyle(isCurrent ? Color.primary : (isCompleted ? Color.primary.opacity(0.8) : Color.secondary))
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .contentShape(Rectangle())
                 }
@@ -588,7 +701,7 @@ struct ClaudeCodeWizardSheet: View {
                         .fill(isCompleted ? Color.green.opacity(0.45) : Color.secondary.opacity(0.22))
                         .frame(height: 1.5)
                         .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 5)
                 }
             }
         }
@@ -599,8 +712,7 @@ struct ClaudeCodeWizardSheet: View {
     private var wizardFooter: some View {
         HStack(spacing: 12) {
             if step == .target {
-                Button("Skip Setup") {
-                    WizardPreferences.markCompleted()
+                Button("Cancel") {
                     isPresented = false
                 }
                 .keyboardShortcut(.cancelAction)
@@ -611,8 +723,7 @@ struct ClaudeCodeWizardSheet: View {
                     }
                 }
                 if step != .launch {
-                    Button("Skip") {
-                        WizardPreferences.markCompleted()
+                    Button("Cancel") {
                         isPresented = false
                     }
                     .foregroundStyle(.secondary)
@@ -632,12 +743,12 @@ struct ClaudeCodeWizardSheet: View {
                 .keyboardShortcut(.defaultAction)
 
             case .consent:
-                Button("Start Proxy & Continue", systemImage: "play.fill") {
+                Button(
+                    saveAsProfile ? "Save Profile & Start Proxy" : "Start Proxy & Continue",
+                    systemImage: "play.fill"
+                ) {
                     baselineRowCount = model.rows.count
-                    currentConfiguration.applyConfiguration(to: model)
-                    if autoStartOnStep5 && !model.running {
-                        model.start()
-                    }
+                    commitConfigurationAndStart()
                     step = .launch
                 }
                 .buttonStyle(.borderedProminent)
@@ -652,129 +763,306 @@ struct ClaudeCodeWizardSheet: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 13)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
         .background(.bar)
     }
 
-    // MARK: - Step 1: Target & Mode
+    // MARK: - Step 1: Choose What to Monitor
 
     private var step1TargetView: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Choose how you want to monitor Claude")
-                    .font(.headline)
-                Text("Torwächter only inspects the single process you launch with scoped environment variables — never system-wide traffic.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            if !model.savedProfiles.isEmpty {
+                savedProfilesQuickJumpBar
             }
 
-            VStack(spacing: 10) {
-                ForEach(WizardTargetMode.allCases) { mode in
-                    targetModeCard(mode)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Monitor Any App or Tool")
+                        .font(.headline)
+                    Spacer()
+                    Text("Defaults to Safe Discovery · Zero certs required")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(spacing: 8) {
+                    macOSAppTargetCard
+                    cliCommandTargetCard
+                    genericProxyTargetCard
                 }
             }
 
-            if targetMode == .claudeDesktop {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(.orange)
-                        .padding(.top, 1)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Byte-Count Tunnels vs. Full HTTPS Beacon Inspection")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Electron/Chromium apps open both normal HTTPS beacons (fully inspected with Direct Leaf trust) and background sockets without a User-Agent (automatically relayed as encrypted byte-count tunnels so TLS stays healthy). You can also inspect connections passively via Connection Monitor without restarting Claude.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Starter Templates (Optional)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("· Pre-filled recipes, never auto-saved")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8)
+                    ],
+                    spacing: 8
+                ) {
+                    ForEach(StarterTemplate.allCases) { template in
+                        starterTemplateCard(template)
                     }
                 }
-                .torwaechterCard(tint: .orange, cornerRadius: 10, padding: 12)
             }
         }
     }
 
-    private func targetModeCard(_ mode: WizardTargetMode) -> some View {
-        let isSelected = targetMode == mode
-        return Button {
-            selectTargetMode(mode)
-        } label: {
-            HStack(alignment: .top, spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(mode.accentColor.opacity(isSelected ? 0.20 : 0.12))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: mode.systemImage)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(mode.accentColor)
-                }
+    private var savedProfilesQuickJumpBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bookmark.fill")
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+            Text("Already have a saved profile?")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(mode.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        if mode.isRecommended {
-                            Text("Recommended")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Color.accentColor, in: Capsule())
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(model.savedProfiles) { profile in
+                        Button {
+                            jumpToSavedProfile(profile)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: profile.targetKind.systemImage)
+                                    .font(.caption2)
+                                Text(profile.name)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
                         }
+                        .buttonStyle(.plain)
+                        .help("Load “\(profile.name)” and jump directly to Launch")
                     }
+                }
+            }
+        }
+        .torwaechterCard(tint: .accentColor, cornerRadius: 9, padding: 8)
+    }
 
-                    Text(mode.subtitle)
+    private var macOSAppTargetCard: some View {
+        let isSelected = targetSelection == .general(.macOSApp)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                targetIconBadge(systemImage: AppTargetKind.macOSApp.systemImage, accent: .accentColor, selected: isSelected)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AppTargetKind.macOSApp.title)
+                        .font(.subheadline.weight(.semibold))
+                    Text("Inspect any macOS app bundle with scoped per-process routing. Automatically detects Electron / Chromium.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                selectionIndicator(isSelected: isSelected, accent: .accentColor)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                selectGeneralTarget(.macOSApp)
+            }
+
+            HStack(spacing: 8) {
+                TextField(
+                    "Path to .app bundle",
+                    text: Binding(
+                        get: { appPathInput },
+                        set: { newValue in
+                            appPathInput = newValue
+                            if targetSelection != .general(.macOSApp) {
+                                selectGeneralTarget(.macOSApp)
+                            }
+                            updateSuggestedNameIfUnedited()
+                        }
+                    ),
+                    prompt: Text("/Applications/Cursor.app or /Applications/Slack.app")
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.caption, design: .monospaced))
+
+                Button("Choose App…", systemImage: "folder") {
+                    selectGeneralTarget(.macOSApp)
+                    pickMacOSApplication()
+                }
+                .controlSize(.small)
+            }
+            .padding(.leading, 46)
+        }
+        .torwaechterCard(tint: isSelected ? .accentColor : nil, cornerRadius: 11, padding: 11)
+    }
+
+    private var cliCommandTargetCard: some View {
+        let isSelected = targetSelection == .general(.cliCommand)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                targetIconBadge(systemImage: AppTargetKind.cliCommand.systemImage, accent: .purple, selected: isSelected)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AppTargetKind.cliCommand.title)
+                        .font(.subheadline.weight(.semibold))
+                    Text("Monitor any CLI binary, script, or agent via scoped HTTP_PROXY / HTTPS_PROXY environment variables.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                selectionIndicator(isSelected: isSelected, accent: .purple)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                selectGeneralTarget(.cliCommand)
+            }
+
+            HStack(spacing: 8) {
+                TextField(
+                    "CLI command",
+                    text: Binding(
+                        get: { cliCommandInput },
+                        set: { newValue in
+                            cliCommandInput = newValue
+                            if targetSelection != .general(.cliCommand) {
+                                selectGeneralTarget(.cliCommand)
+                            }
+                            updateSuggestedNameIfUnedited()
+                        }
+                    ),
+                    prompt: Text(verbatim: "curl https://example.com, node app.js, python3 script.py, gh")
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.caption, design: .monospaced))
+
+                Button("Browse…", systemImage: "doc") {
+                    selectGeneralTarget(.cliCommand)
+                    pickCLIExecutable()
+                }
+                .controlSize(.small)
+            }
+            .padding(.leading, 46)
+        }
+        .torwaechterCard(tint: isSelected ? .purple : nil, cornerRadius: 11, padding: 11)
+    }
+
+    private var genericProxyTargetCard: some View {
+        let isSelected = targetSelection == .general(.genericProxy)
+        return Button {
+            selectGeneralTarget(.genericProxy)
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                targetIconBadge(systemImage: AppTargetKind.genericProxy.systemImage, accent: .teal, selected: isSelected)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AppTargetKind.genericProxy.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("Start 127.0.0.1:\(currentConfiguration.normalizedPort) and point any client at it manually with env vars — no target command required.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: 6) {
-                        ForEach(mode.comparisonTags, id: \.self) { tag in
-                            Text(tag)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(isSelected ? mode.accentColor : .secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2.5)
-                                .background(
-                                    (isSelected ? mode.accentColor.opacity(0.14) : Color.secondary.opacity(0.12)),
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                )
-                        }
-                    }
-                    .padding(.top, 2)
                 }
-
                 Spacer(minLength: 8)
-
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? mode.accentColor : .secondary.opacity(0.45))
-                    .padding(.top, 2)
+                selectionIndicator(isSelected: isSelected, accent: .teal)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .torwaechterCard(tint: isSelected ? mode.accentColor : nil, cornerRadius: 12, padding: 14)
+        .torwaechterCard(tint: isSelected ? .teal : nil, cornerRadius: 11, padding: 11)
     }
 
-    private func selectTargetMode(_ mode: WizardTargetMode) {
-        targetMode = mode
-        hostsInput = mode.defaultHosts
+    private func starterTemplateCard(_ template: StarterTemplate) -> some View {
+        let isSelected = targetSelection == .starterTemplate(template)
+        let accent: Color = switch template {
+        case .claudeCodeAudit: .accentColor
+        case .claudeCodeQuickAPI: .green
+        case .claudeDesktop: .orange
+        }
+
+        return Button {
+            selectStarterTemplate(template)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: template.systemImage)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(accent)
+                    Spacer()
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.subheadline)
+                        .foregroundStyle(isSelected ? accent : .secondary.opacity(0.45))
+                }
+
+                Text(template.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 4) {
+                    ForEach(template.tags.prefix(2), id: \.self) { tag in
+                        Text(tag)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(isSelected ? accent : .secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                (isSelected ? accent.opacity(0.14) : Color.secondary.opacity(0.12)),
+                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            )
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .torwaechterCard(tint: isSelected ? accent : nil, cornerRadius: 10, padding: 10)
+    }
+
+    private func targetIconBadge(systemImage: String, accent: Color, selected: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(accent.opacity(selected ? 0.20 : 0.11))
+                .frame(width: 34, height: 34)
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(accent)
+        }
+    }
+
+    private func selectionIndicator(isSelected: Bool, accent: Color) -> some View {
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            .font(.title3)
+            .foregroundStyle(isSelected ? accent : .secondary.opacity(0.45))
     }
 
     // MARK: - Step 2: Live Environment Preflight
 
     private var step2PreflightView: some View {
         let report = preflightReport
+        let inspection = targetInspection ?? WizardPreflightChecker.inspectTarget(
+            kind: targetSelection.targetKind,
+            pathOrCommand: activeTargetPath
+        )
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Live Environment Preflight")
                         .font(.headline)
-                    Text("Read-only check of your local tools, loopback port, and available terminals.")
+                    Text("Read-only runtime detection of your target, loopback port, and available terminals.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -788,7 +1076,7 @@ struct ClaudeCodeWizardSheet: View {
             }
 
             VStack(spacing: 0) {
-                targetBinaryPreflightRow(report: report)
+                targetInspectionPreflightRow(inspection: inspection)
                 Divider().padding(.leading, 44)
                 portPreflightRow(report: report)
                 Divider().padding(.leading, 44)
@@ -798,39 +1086,113 @@ struct ClaudeCodeWizardSheet: View {
             }
             .torwaechterCard(cornerRadius: 12, padding: 0)
 
-            if targetMode == .claudeDesktop && (report?.isClaudeAppRunning ?? false) {
-                electronSingleInstanceAdvisory
+            if inspection.runtimeKind == .electron && inspection.isCurrentlyRunning {
+                electronSingleInstanceAdvisory(appName: inspection.displayName)
             }
         }
     }
 
-    private func targetBinaryPreflightRow(report: WizardPreflightReport?) -> some View {
-        let isCLI = targetMode != .claudeDesktop
-        let foundPath = isCLI ? report?.claudeCLIPath : report?.claudeAppPath
-        let found = foundPath != nil
+    private func targetInspectionPreflightRow(inspection: TargetInspectionResult) -> some View {
+        let icon: String
+        let iconColor: Color
+        let badgeText: String
+        let badgeColor: Color
+        let rowTitle: String
+
+        switch inspection.runtimeKind {
+        case .electron:
+            icon = "cpu.fill"
+            iconColor = .orange
+            badgeText = "Electron / Chromium Detected"
+            badgeColor = .orange
+            rowTitle = "\(inspection.displayName) (.app)"
+
+        case .nativeApp:
+            if inspection.exists {
+                icon = "checkmark.circle.fill"
+                iconColor = .green
+                badgeText = "macOS App Bundle Detected"
+                badgeColor = .green
+                rowTitle = "\(inspection.displayName) (.app)"
+            } else {
+                icon = "exclamationmark.triangle.fill"
+                iconColor = .orange
+                badgeText = activeTargetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "No App Selected"
+                    : "App Not Found"
+                badgeColor = .orange
+                rowTitle = "macOS Application (.app)"
+            }
+
+        case .cli:
+            if inspection.exists {
+                icon = "checkmark.circle.fill"
+                iconColor = .green
+                badgeText = "CLI Executable Ready"
+                badgeColor = .green
+                rowTitle = "CLI Tool (\(inspection.displayName))"
+            } else {
+                icon = "exclamationmark.triangle.fill"
+                iconColor = .orange
+                badgeText = activeTargetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "No Command Entered"
+                    : "Not Found in PATH"
+                badgeColor = .orange
+                rowTitle = "CLI Tool or Command"
+            }
+
+        case .genericProxy:
+            icon = "checkmark.circle.fill"
+            iconColor = .green
+            badgeText = "Ready · Loopback Proxy"
+            badgeColor = .green
+            rowTitle = "Generic Local Proxy"
+        }
 
         return preflightRow(
-            icon: found ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-            iconColor: found ? .green : .orange,
-            title: isCLI ? "Claude Code CLI (claude)" : "Claude for Mac (Claude.app)",
-            badgeText: found ? "Detected" : "Not Found",
-            badgeColor: found ? .green : .orange
+            icon: icon,
+            iconColor: iconColor,
+            title: rowTitle,
+            badgeText: badgeText,
+            badgeColor: badgeColor
         ) {
-            if let foundPath {
-                Text(foundPath)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            } else if isCLI {
-                Text("Checked PATH, ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, ~/.npm-global/bin, and ~/.volta/bin. You can still configure the proxy and copy the launch command.")
+            VStack(alignment: .leading, spacing: 6) {
+                if let resolved = inspection.resolvedPath {
+                    Text(resolved)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+
+                Text(inspection.summaryNote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("Checked /Applications/Claude.app and ~/Applications/Claude.app. Install Claude for Mac or switch to Claude Code CLI.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+
+                if inspection.runtimeKind == .electron {
+                    HStack(spacing: 8) {
+                        if appendElectronProxyFlag && certMode == .leaf {
+                            Label("Enabled --proxy-server=http://127.0.0.1:\(currentConfiguration.normalizedPort) + Direct Leaf (--leaf-out)", systemImage: "checkmark.seal.fill")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.orange)
+                        } else {
+                            Button("Apply Electron Recommendations (--proxy-server + Direct Leaf)") {
+                                appendElectronProxyFlag = true
+                                certMode = .leaf
+                                didAutoApplyElectronDefaults = true
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(.top, 2)
+                } else if targetSelection.targetKind == .macOSApp && !inspection.exists {
+                    Button("Choose App…", systemImage: "folder") {
+                        pickMacOSApplication()
+                        runPreflightCheck()
+                    }
+                    .controlSize(.small)
+                }
             }
         }
     }
@@ -899,7 +1261,7 @@ struct ClaudeCodeWizardSheet: View {
             badgeColor: hasITerm ? .green : .accentColor
         ) {
             HStack(spacing: 8) {
-                terminalStatusPill(name: "iTerm2", available: hasITerm, note: hasITerm ? "Great for TUI" : "Not installed")
+                terminalStatusPill(name: "iTerm2", available: hasITerm, note: hasITerm ? "Installed" : "Not installed")
                 terminalStatusPill(name: "Terminal.app", available: hasTerminal, note: hasTerminal ? "Built-in" : "Not found")
                 terminalStatusPill(name: "Torwächter Console", available: true, note: "Built-in")
             }
@@ -943,7 +1305,7 @@ struct ClaudeCodeWizardSheet: View {
         }
     }
 
-    private var electronSingleInstanceAdvisory: some View {
+    private func electronSingleInstanceAdvisory(appName: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.title3)
@@ -951,30 +1313,24 @@ struct ClaudeCodeWizardSheet: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Claude for Mac is currently running")
+                Text("\(appName) is currently running")
                     .font(.subheadline.weight(.semibold))
-                Text("Electron uses a single-instance lock, so launching a new scoped Claude command while Claude is open may focus the existing unproxied window instead of starting a proxied session. Quit Claude manually when convenient before launching a scoped copy — Torwächter never terminates running apps.")
+                Text("Electron / Chromium apps use a single-instance lock, so launching a scoped command while \(appName) is already open may focus the existing unproxied window instead of routing through Torwächter. Quit \(appName) manually when convenient before launching a scoped session — Torwächter never terminates running apps.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 10) {
-                    if let onOpenConnectionMonitor {
-                        Button("Open Passive Connection Monitor", systemImage: "antenna.radiowaves.left.and.right") {
-                            isPresented = false
-                            onOpenConnectionMonitor()
-                        }
-                        .controlSize(.small)
-                    } else {
-                        Label("Tip: Use Connection Monitor from the Window menu to observe active sockets passively.", systemImage: "antenna.radiowaves.left.and.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                if let onOpenConnectionMonitor {
+                    Button("Open Passive Connection Monitor", systemImage: "antenna.radiowaves.left.and.right") {
+                        isPresented = false
+                        onOpenConnectionMonitor()
                     }
+                    .controlSize(.small)
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
         }
-        .torwaechterCard(tint: .orange, cornerRadius: 12, padding: 14)
+        .torwaechterCard(tint: .orange, cornerRadius: 12, padding: 13)
     }
 
     private func preflightRow<Content: View>(
@@ -1008,102 +1364,180 @@ struct ClaudeCodeWizardSheet: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
     }
 
-    // MARK: - Step 3: What to Capture
+    // MARK: - Step 3: Capture Policy & Hosts
 
     private var step3CaptureView: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Choose your capture depth")
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Capture Policy & Inspected Hosts")
                     .font(.headline)
-                Text("Pick how much request and response detail Torwächter keeps in your local encrypted SQLCipher database.")
+                Text("Start in Safe Discovery Mode with zero certificates, or opt specific hostnames into ephemeral HTTPS inspection.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
 
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 ForEach(WizardCapturePreset.allCases) { preset in
                     capturePresetCard(preset)
                 }
             }
 
-            if targetMode.proxyMode == .forward {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Inspected HTTPS Hosts")
-                            .font(.subheadline.weight(.semibold))
-                        Text("\(currentConfiguration.inspectedHostCount) \(currentConfiguration.inspectedHostCount == 1 ? "host" : "hosts")")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(.quaternary.opacity(0.6), in: Capsule())
-                        Spacer()
-                        if hostsInput.trimmingCharacters(in: .whitespacesAndNewlines) != targetMode.defaultHosts {
-                            Button("Reset Defaults") {
-                                hostsInput = targetMode.defaultHosts
-                            }
-                            .controlSize(.small)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Text("Proxy Mode")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Picker("Proxy Mode", selection: $proxyMode) {
+                        ForEach(ProxyMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 260)
+                }
 
-                    TextField("Comma-separated hostnames", text: $hostsInput, prompt: Text(targetMode.defaultHosts))
+                if proxyMode == .reverse {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Reverse Upstream Origin")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("https://api.anthropic.com", text: $reverseUpstreamInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.caption, design: .monospaced))
+                        Text("Zero TLS certificates generated locally. Torwächter forwards loopback requests to this verified HTTPS upstream.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Inspected HTTPS Hosts")
+                                .font(.subheadline.weight(.semibold))
+                            Text(
+                                currentConfiguration.isSafeDiscoveryMode
+                                    ? "Safe Discovery · 0 hosts"
+                                    : "\(currentConfiguration.inspectedHostCount) \(currentConfiguration.inspectedHostCount == 1 ? "host" : "hosts")"
+                            )
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(currentConfiguration.isSafeDiscoveryMode ? .teal : .secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                (currentConfiguration.isSafeDiscoveryMode ? Color.teal.opacity(0.14) : Color.secondary.opacity(0.14)),
+                                in: Capsule()
+                            )
+
+                            Spacer()
+
+                            if !hostsInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Button("Clear (Safe Discovery)") {
+                                    hostsInput = ""
+                                }
+                                .controlSize(.small)
+                            } else if let template = targetSelection.starterTemplate,
+                                      !template.makeProfile().hosts.isEmpty {
+                                Button("Restore Template Hosts") {
+                                    hostsInput = template.makeProfile().hosts
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+
+                        TextField(
+                            "Optional comma-separated hostnames",
+                            text: $hostsInput,
+                            prompt: Text("Leave blank for Safe Discovery Mode (tunnels + plain HTTP, no cert needed)")
+                        )
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.caption, design: .monospaced))
 
-                    Text("Only listed hostnames are decrypted with the ephemeral session certificate. All other HTTPS traffic stays encrypted as opaque CONNECT tunnels.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .torwaechterCard(cornerRadius: 12, padding: 14)
-            }
-
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "lock.shield.fill")
-                    .foregroundStyle(.green)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Encrypted local storage · Sanitized public exports")
-                        .font(.caption.weight(.semibold))
-                    Text("All sessions are stored locally in an encrypted SQLCipher database on your Mac. Even in Full LLM Debugging mode, exported reports remain sanitized by default unless you explicitly opt out.")
+                        Text(
+                            currentConfiguration.isSafeDiscoveryMode
+                                ? "Safe Discovery Mode: HTTPS remains encrypted as CONNECT tunnels and zero TLS certificates are needed. You can right-click any discovered host in the workspace later to add it to this profile with one click."
+                                : "Only listed hostnames are decrypted with a 24-hour ephemeral session certificate. All other HTTPS traffic remains encrypted."
+                        )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Certificate Mode")
+                                .font(.caption.weight(.semibold))
+                            Text(currentConfiguration.isSafeDiscoveryMode ? "Inactive in Safe Discovery Mode" : certMode.subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("Certificate Mode", selection: $certMode) {
+                            ForEach(CertMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
+                        .disabled(currentConfiguration.isSafeDiscoveryMode)
+                    }
+
+                    if targetSelection.targetKind == .macOSApp {
+                        Toggle(isOn: $appendElectronProxyFlag) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Append --proxy-server=http://127.0.0.1:\(currentConfiguration.normalizedPort)")
+                                    .font(.caption.weight(.medium))
+                                Text("Recommended for Electron and Chromium macOS apps so they route through the loopback proxy.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
             }
-            .torwaechterCard(tint: .green, cornerRadius: 10, padding: 12)
+            .torwaechterCard(cornerRadius: 12, padding: 12)
         }
     }
 
     private func capturePresetCard(_ preset: WizardCapturePreset) -> some View {
         let isSelected = capturePreset == preset
+        let recommended = targetSelection.isStarterTemplate
+            ? (preset == .privacyAudit)
+            : (preset == .safeDiscovery)
+
         return Button {
             capturePreset = preset
+            if preset == .safeDiscovery && proxyMode == .forward {
+                hostsInput = ""
+            }
         } label: {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(preset.accentColor.opacity(isSelected ? 0.20 : 0.12))
-                        .frame(width: 38, height: 38)
+                        .frame(width: 36, height: 36)
                     Image(systemName: preset.systemImage)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(preset.accentColor)
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(preset.title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                        if preset.isRecommended {
+                        if recommended {
                             Text("Recommended")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor, in: Capsule())
+                                .background(preset.accentColor, in: Capsule())
                         }
                     }
 
@@ -1118,7 +1552,7 @@ struct ClaudeCodeWizardSheet: View {
                             Text(tag)
                                 .font(.system(.caption2, design: .monospaced).weight(.medium))
                                 .foregroundStyle(isSelected ? preset.accentColor : .secondary)
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
                                     (isSelected ? preset.accentColor.opacity(0.14) : Color.secondary.opacity(0.12)),
@@ -1126,81 +1560,120 @@ struct ClaudeCodeWizardSheet: View {
                                 )
                         }
                     }
-                    .padding(.top, 1)
                 }
 
                 Spacer(minLength: 8)
 
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? preset.accentColor : .secondary.opacity(0.45))
+                selectionIndicator(isSelected: isSelected, accent: preset.accentColor)
                     .padding(.top, 2)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .torwaechterCard(tint: isSelected ? preset.accentColor : nil, cornerRadius: 12, padding: 13)
+        .torwaechterCard(tint: isSelected ? preset.accentColor : nil, cornerRadius: 11, padding: 11)
     }
 
-    // MARK: - Step 4: Explicit Consent & Scope Review
+    // MARK: - Step 4: Explicit Consent, Profile Name & Save
 
     private var step4ConsentView: some View {
         let config = currentConfiguration
 
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Explicit Consent & Scope Review")
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Explicit Consent & Save Profile")
                     .font(.headline)
-                Text("Review exactly what Torwächter will and will not do before starting the local loopback proxy.")
+                Text("Review Torwächter's loopback boundaries and save this setup as a reusable App Profile.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            // Consent Checklist
+            VStack(alignment: .leading, spacing: 6) {
                 consentChecklistRow(
                     icon: "network",
                     title: "IPv4 loopback only (127.0.0.1:\(config.normalizedPort))",
-                    detail: "Never listens on Wi-Fi, Ethernet, or any non-loopback interface."
+                    detail: "Never listens on Wi-Fi, Ethernet, or any external interface."
                 )
-                Divider().padding(.leading, 30)
+                Divider().padding(.leading, 28)
                 consentChecklistRow(
-                    icon: targetMode.proxyMode == .reverse ? "bolt.shield.fill" : "key.horizontal.fill",
-                    title: targetMode.proxyMode == .reverse
+                    icon: (proxyMode == .reverse || config.isSafeDiscoveryMode) ? "bolt.shield.fill" : "key.horizontal.fill",
+                    title: proxyMode == .reverse
                         ? "Zero-certificate reverse proxy mode"
-                        : "Ephemeral 24-hour memory-signed \(targetMode.certMode.title) cert",
-                    detail: targetMode.proxyMode == .reverse
-                        ? "Connects over plain loopback HTTP locally and verified upstream TLS to \(targetMode.reverseUpstream). Zero certificates generated."
-                        : "Private signing key stays in RAM only. Public PEM is written transiently to Application Support and removed on stop."
+                        : (config.isSafeDiscoveryMode
+                           ? "Safe Discovery Mode — zero TLS certificates generated"
+                           : "Ephemeral 24-hour memory-signed \(certMode.title) cert"),
+                    detail: proxyMode == .reverse
+                        ? "Forwards loopback HTTP to verified upstream TLS (\(reverseUpstreamInput)). Zero local certificates."
+                        : (config.isSafeDiscoveryMode
+                           ? "Plain HTTP is observed and HTTPS flows as encrypted CONNECT tunnels with zero cert trust required."
+                           : "Private signing key stays in RAM only. Public PEM is stored transiently in Application Support and deleted on stop.")
                 )
-                Divider().padding(.leading, 30)
+                Divider().padding(.leading, 28)
                 consentChecklistRow(
                     icon: "hand.raised.fill",
-                    title: "Zero macOS Keychain or system proxy changes",
-                    detail: "Torwächter never installs root certificates in Keychain, never alters System Settings proxies, and never disturbs other apps."
-                )
-                Divider().padding(.leading, 30)
-                consentChecklistRow(
-                    icon: "terminal",
-                    title: "Per-process scoped environment variables only",
-                    detail: targetMode.proxyMode == .reverse
-                        ? "Only the command you launch with ANTHROPIC_BASE_URL routes through Torwächter."
-                        : "Only the process you launch with HTTP_PROXY, HTTPS_PROXY, and the session cert routes through Torwächter."
+                    title: "Zero macOS Keychain or system proxy modifications",
+                    detail: "Never installs trusted roots in Keychain, never alters System Settings proxies, and only routes the process you launch."
                 )
             }
-            .torwaechterCard(cornerRadius: 12, padding: 14)
+            .torwaechterCard(cornerRadius: 11, padding: 10)
 
-            HStack(spacing: 12) {
-                summaryChip(label: "Target", value: targetMode.shortTitle)
-                summaryChip(label: "Capture", value: "\(capturePreset.title) (\(capturePreset.profile))")
-                summaryChip(
-                    label: targetMode.proxyMode == .reverse ? "Upstream" : "Scope",
-                    value: targetMode.proxyMode == .reverse
-                        ? "api.anthropic.com"
-                        : "\(config.inspectedHostCount) inspected \(config.inspectedHostCount == 1 ? "host" : "hosts")"
-                )
-            }
-
+            // Save as Reusable App Profile Card
             VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "bookmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Save as Reusable App Profile")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Reuse this target, capture depth, and host list in one click from the sidebar or menu bar.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                HStack(spacing: 10) {
+                    Text("Profile Name")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 82, alignment: .leading)
+                    TextField(
+                        "Profile Name",
+                        text: Binding(
+                            get: { profileNameInput },
+                            set: { newValue in
+                                profileNameInput = newValue
+                                hasEditedProfileName = true
+                            }
+                        ),
+                        prompt: Text("e.g. Cursor, curl, Claude Code CLI")
+                    )
+                    .textFieldStyle(.roundedBorder)
+                }
+
+                Toggle(isOn: $saveAsProfile) {
+                    Text("Save to App Profiles (profiles.json)")
+                        .font(.subheadline.weight(.medium))
+                }
+
+                HStack(spacing: 8) {
+                    summaryChip(label: "Target", value: config.targetKind.shortTitle)
+                    summaryChip(label: "Capture", value: "\(capturePreset.profile) · \(capturePreset.redactionEnabled ? "redact on" : "full local")")
+                    summaryChip(
+                        label: proxyMode == .reverse ? "Mode" : "Scope",
+                        value: proxyMode == .reverse
+                            ? "Reverse Proxy"
+                            : (config.isSafeDiscoveryMode
+                               ? "Safe Discovery"
+                               : "\(config.inspectedHostCount) inspected \(config.inspectedHostCount == 1 ? "host" : "hosts")")
+                    )
+                }
+            }
+            .torwaechterCard(tint: saveAsProfile ? .accentColor : nil, cornerRadius: 11, padding: 10)
+
+            // Scoped Launch Command Preview
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Scoped Launch Command Preview")
                         .font(.subheadline.weight(.semibold))
@@ -1214,30 +1687,24 @@ struct ClaudeCodeWizardSheet: View {
                 Text(previewLaunchCommand)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
-                    .padding(10)
+                    .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                     )
-
-                if targetMode.proxyMode == .forward && model.rootURL == nil {
-                    Text("The final ephemeral session certificate path fills in automatically when the proxy starts on the next step.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
-            .torwaechterCard(cornerRadius: 12, padding: 14)
+            .torwaechterCard(cornerRadius: 11, padding: 10)
         }
     }
 
     private func consentChecklistRow(icon: String, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.green)
-                .frame(width: 20, alignment: .center)
+                .frame(width: 18, alignment: .center)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -1253,20 +1720,23 @@ struct ClaudeCodeWizardSheet: View {
     private func summaryChip(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label.uppercased())
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(cornerRadius: 9, padding: 10)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     // MARK: - Step 5: Launch & Live Connection Check
 
     private var step5LaunchView: some View {
         let port = model.running ? model.port : currentConfiguration.normalizedPort
+        let isGenericProxy = targetSelection.targetKind == .genericProxy
 
         return VStack(alignment: .leading, spacing: 11) {
             // Proxy listening status card
@@ -1297,18 +1767,21 @@ struct ClaudeCodeWizardSheet: View {
 
                 if !model.running {
                     Button("Start Proxy", systemImage: "play.fill") {
-                        currentConfiguration.applyConfiguration(to: model)
-                        model.start()
+                        commitConfigurationAndStart()
                     }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
                 } else {
-                    Text(targetMode.proxyMode == .reverse ? "Reverse · No Cert" : "Forward · 24h Cert")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.green.opacity(0.14), in: Capsule())
+                    Text(
+                        proxyMode == .reverse
+                            ? "Reverse · No Cert"
+                            : (currentConfiguration.isSafeDiscoveryMode ? "Safe Discovery · No Cert" : "Forward · 24h Cert")
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.green.opacity(0.14), in: Capsule())
                 }
             }
             .torwaechterCard(tint: model.running ? .green : (!model.error.isEmpty ? .red : nil), cornerRadius: 11, padding: 11)
@@ -1318,19 +1791,27 @@ struct ClaudeCodeWizardSheet: View {
 
             // 2x2 Launch Action Cards
             VStack(alignment: .leading, spacing: 7) {
-                Text("Launch your scoped Claude session")
-                    .font(.subheadline.weight(.semibold))
+                HStack {
+                    Text(isGenericProxy ? "Connect any client to 127.0.0.1:\(port)" : "Launch “\(currentConfiguration.resolvedProfileName)”")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    if isGenericProxy {
+                        Text("Point any app or shell using HTTP_PROXY / HTTPS_PROXY")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 9) {
                     launchActionCard(
                         title: "Open in iTerm2",
                         subtitle: isITermAvailable
-                            ? "Opens a fresh iTerm2 window — ideal for Claude Code's full-screen TUI."
+                            ? "Opens a fresh iTerm2 window with your scoped environment variables."
                             : "iTerm2 is not installed on this Mac.",
                         systemImage: "macwindow.badge.plus",
-                        badge: isITermAvailable ? "Featured for TUI" : nil,
+                        badge: isITermAvailable ? "Featured" : nil,
                         accent: .accentColor,
-                        featured: isITermAvailable,
+                        featured: isITermAvailable && !isGenericProxy,
                         disabled: !isITermAvailable || !hasResolvedCertForLaunch || isLaunchingExternal
                     ) {
                         launchInITerm()
@@ -1338,12 +1819,12 @@ struct ClaudeCodeWizardSheet: View {
 
                     launchActionCard(
                         title: "Run in Torwächter Console",
-                        subtitle: "Runs directly inside Torwächter's built-in ANSI-colored bottom console drawer.",
+                        subtitle: "Runs directly inside Torwächter's built-in ANSI-colored console drawer.",
                         systemImage: "apple.terminal.on.rectangle",
                         badge: "Built-in",
                         accent: .purple,
-                        featured: !isITermAvailable,
-                        disabled: !hasResolvedCertForLaunch
+                        featured: !isITermAvailable && !isGenericProxy,
+                        disabled: !hasResolvedCertForLaunch || isGenericProxy
                     ) {
                         launchInConsole()
                     }
@@ -1362,11 +1843,13 @@ struct ClaudeCodeWizardSheet: View {
 
                     launchActionCard(
                         title: copiedCommand ? "Command Copied!" : "Copy Command",
-                        subtitle: "Paste into your preferred terminal, tmux pane, or shell session.",
+                        subtitle: isGenericProxy
+                            ? "Copy the HTTP_PROXY / HTTPS_PROXY prefix and append any command in your shell."
+                            : "Paste into your preferred terminal, tmux pane, or shell session.",
                         systemImage: copiedCommand ? "checkmark.circle.fill" : "doc.on.doc",
-                        badge: nil,
+                        badge: isGenericProxy ? "Recommended" : nil,
                         accent: copiedCommand ? .green : .teal,
-                        featured: false,
+                        featured: isGenericProxy,
                         disabled: !hasResolvedCertForLaunch
                     ) {
                         copyCommand(liveLaunchCommand)
@@ -1445,14 +1928,14 @@ struct ClaudeCodeWizardSheet: View {
                     Text("Receiving traffic! (\(newExchangeCount) new \(noun) captured)")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("Torwächter is actively recording your scoped Claude session. Enter the workspace to inspect live traffic.")
+                    Text("Torwächter is actively recording your scoped session. Enter the workspace to inspect live traffic.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
                     Text("Waiting for first request on 127.0.0.1:\(port)…")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("Launch Claude using one of the options below, or enter the workspace immediately at any time.")
+                    Text("Launch your target using one of the options below, or enter the workspace immediately at any time.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1508,17 +1991,174 @@ struct ClaudeCodeWizardSheet: View {
         .torwaechterCard(tint: (featured && !disabled) ? accent : nil, cornerRadius: 11, padding: 10)
     }
 
-    // MARK: - Actions
+    // MARK: - Selection & File Picker Helpers
+
+    private func selectGeneralTarget(_ kind: AppTargetKind) {
+        let wasTemplate = targetSelection.isStarterTemplate
+        targetSelection = .general(kind)
+        if wasTemplate {
+            // Returning from a template restores Safe Discovery Mode defaults.
+            proxyMode = .forward
+            hostsInput = ""
+            certMode = .ca
+            tunnelWithoutUAInput = ""
+            capturePreset = .safeDiscovery
+            appendElectronProxyFlag = false
+            didAutoApplyElectronDefaults = false
+        } else if kind != .macOSApp {
+            appendElectronProxyFlag = false
+        }
+        targetInspection = nil
+        updateSuggestedNameIfUnedited()
+    }
+
+    private func selectStarterTemplate(_ template: StarterTemplate) {
+        targetSelection = .starterTemplate(template)
+        let draft = template.makeProfile(port: currentConfiguration.normalizedPort)
+        switch draft.targetKind {
+        case .macOSApp:
+            appPathInput = draft.targetPath
+        case .cliCommand:
+            cliCommandInput = draft.targetPath
+        case .genericProxy:
+            break
+        }
+        appendElectronProxyFlag = draft.appendElectronProxyFlag
+        proxyMode = draft.proxyMode
+        reverseUpstreamInput = draft.reverseUpstream.isEmpty ? "https://api.anthropic.com" : draft.reverseUpstream
+        hostsInput = draft.hosts
+        certMode = draft.certMode
+        tunnelWithoutUAInput = draft.tunnelWithoutUA
+        capturePreset = .privacyAudit
+        didAutoApplyElectronDefaults = draft.appendElectronProxyFlag
+        targetInspection = nil
+        if !hasEditedProfileName {
+            profileNameInput = WizardConfiguration.suggestedProfileName(
+                for: .starterTemplate(template),
+                targetPath: draft.targetPath
+            )
+        }
+    }
+
+    private func jumpToSavedProfile(_ profile: AppProfile) {
+        model.applyAppProfile(profile)
+        savedProfileID = profile.id
+        targetSelection = .general(profile.targetKind)
+        switch profile.targetKind {
+        case .macOSApp: appPathInput = profile.targetPath
+        case .cliCommand: cliCommandInput = profile.targetPath
+        case .genericProxy: break
+        }
+        appendElectronProxyFlag = profile.appendElectronProxyFlag
+        proxyMode = profile.proxyMode
+        reverseUpstreamInput = profile.reverseUpstream.isEmpty ? "https://api.anthropic.com" : profile.reverseUpstream
+        hostsInput = profile.hosts
+        certMode = profile.certMode
+        tunnelWithoutUAInput = profile.tunnelWithoutUA
+        portInput = profile.port
+        profileNameInput = profile.name
+        hasEditedProfileName = true
+        saveAsProfile = true
+        if profile.isSafeDiscoveryMode && profile.captureProfile == "metadata" {
+            capturePreset = .safeDiscovery
+        } else if profile.captureProfile == "developer" && !profile.redactionEnabled {
+            capturePreset = .fullDebugging
+        } else {
+            capturePreset = .privacyAudit
+        }
+        baselineRowCount = model.rows.count
+        model.markProfileUsed(id: profile.id)
+        if autoStartOnStep5 && !model.running {
+            model.start()
+        }
+        step = .launch
+    }
+
+    private func updateSuggestedNameIfUnedited() {
+        guard !hasEditedProfileName else { return }
+        profileNameInput = WizardConfiguration.suggestedProfileName(
+            for: targetSelection,
+            targetPath: activeTargetPath,
+            inspection: targetInspection
+        )
+    }
+
+    private func pickMacOSApplication() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        appPathInput = url.path
+        didAutoApplyElectronDefaults = false
+        targetInspection = nil
+        updateSuggestedNameIfUnedited()
+    }
+
+    private func pickCLIExecutable() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.unixExecutable, .item]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        cliCommandInput = url.path
+        targetInspection = nil
+        updateSuggestedNameIfUnedited()
+    }
+
+    // MARK: - Preflight & Launch Actions
 
     private func runPreflightCheck(portOverride: UInt16? = nil) {
         let portToCheck = portOverride ?? currentConfiguration.portNumber
+        let kind = targetSelection.targetKind
+        let pathOrCommand = activeTargetPath
         isCheckingPreflight = true
+
         Task.detached(priority: .userInitiated) {
             let report = WizardPreflightChecker.run(port: portToCheck)
+            let inspection = WizardPreflightChecker.inspectTarget(
+                kind: kind,
+                pathOrCommand: pathOrCommand
+            )
             await MainActor.run {
                 self.preflightReport = report
+                self.targetInspection = inspection
                 self.isCheckingPreflight = false
+
+                // Auto-apply Electron recommendations for custom .macOSApp targets on detection.
+                if inspection.runtimeKind == .electron
+                    && !self.didAutoApplyElectronDefaults
+                    && self.targetSelection.targetKind == .macOSApp {
+                    self.appendElectronProxyFlag = inspection.suggestedElectronProxyFlag
+                    self.certMode = inspection.suggestedCertMode
+                    self.didAutoApplyElectronDefaults = true
+                }
+                if !self.hasEditedProfileName {
+                    self.profileNameInput = WizardConfiguration.suggestedProfileName(
+                        for: self.targetSelection,
+                        targetPath: self.activeTargetPath,
+                        inspection: inspection
+                    )
+                }
             }
+        }
+    }
+
+    private func commitConfigurationAndStart() {
+        let config = currentConfiguration
+        if saveAsProfile {
+            let profile = config.makeAppProfile(id: savedProfileID ?? UUID())
+            let saved = model.saveAppProfile(profile)
+            savedProfileID = saved.id
+            model.applyAppProfile(saved)
+            model.markProfileUsed(id: saved.id)
+        } else {
+            config.applyConfiguration(to: model)
+        }
+
+        if autoStartOnStep5 && !model.running {
+            model.start()
         }
     }
 
@@ -1527,8 +2167,7 @@ struct ClaudeCodeWizardSheet: View {
             baselineRowCount = model.rows.count
         }
         if autoStartOnStep5 && !model.running {
-            currentConfiguration.applyConfiguration(to: model)
-            model.start()
+            commitConfigurationAndStart()
         }
     }
 

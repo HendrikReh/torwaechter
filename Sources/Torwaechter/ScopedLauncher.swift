@@ -247,13 +247,14 @@ enum ScopedLauncher {
     }
 }
 
-// MARK: - Enhanced Record Setup Sheet
+// MARK: - Unified Record / Edit App Profile Sheet
 
 struct RecordSetupSheet: View {
     @ObservedObject var model: Recorder
     @Binding var isPresented: Bool
     @State private var copied = false
     @State private var savedFeedback = false
+    @State private var savedFeedbackLabel = "Saved"
     @State private var showAdvanced: Bool
     @State private var copyResetTask: Task<Void, Never>?
     @State private var saveResetTask: Task<Void, Never>?
@@ -261,7 +262,7 @@ struct RecordSetupSheet: View {
     init(model: Recorder, isPresented: Binding<Bool>) {
         self.model = model
         self._isPresented = isPresented
-        self._showAdvanced = State(initialValue: model.selectedPreset == .custom)
+        self._showAdvanced = State(initialValue: false)
     }
 
     private var trimmedHosts: String {
@@ -276,6 +277,10 @@ struct RecordSetupSheet: View {
             .count
     }
 
+    private var isSafeDiscoveryMode: Bool {
+        model.proxyMode == .forward && inspectionHostCount == 0
+    }
+
     private var previewCertPath: String? {
         guard model.proxyMode == .forward, !trimmedHosts.isEmpty else { return nil }
         return model.rootURL?.path ?? Engine.directory.appending(path: "<session-cert>.pem").path
@@ -285,102 +290,131 @@ struct RecordSetupSheet: View {
         model.proxyMode == .reverse || previewCertPath == nil || model.rootURL != nil
     }
 
-    private var isCustomTargetMissing: Bool {
-        model.selectedPreset == .custom
-            && model.customTargetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     private var advancedSummaryCaption: String {
-        let trimmedPort = model.port.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayPort = trimmedPort.isEmpty ? "8877" : trimmedPort
+        let displayPort = AppProfile.canonicalPort(model.port)
         if model.proxyMode == .reverse {
             let upstream = model.reverseUpstream.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Port \(displayPort) · Reverse → \(upstream.isEmpty ? "https://api.anthropic.com" : upstream)"
         }
         if inspectionHostCount == 0 {
-            return "Port \(displayPort) · Encrypted tunnels only"
+            return "Port \(displayPort) · Safe Discovery (no cert)"
         }
         let hostUnit = inspectionHostCount == 1 ? "host" : "hosts"
-        return "Port \(displayPort) · Inspecting \(inspectionHostCount) \(hostUnit) (\(model.certMode.title))"
+        return "Port \(displayPort) · \(inspectionHostCount) \(hostUnit) (\(model.certMode.title))"
     }
 
     private var previewCommand: String {
-        ScopedLauncher.launchCommand(
+        AppProfile.buildScopedLaunchCommand(
             port: model.port,
             certPath: previewCertPath,
-            certMode: model.certMode,
-            preset: model.selectedPreset,
-            customTarget: model.customTargetPath,
+            targetKind: model.targetKind,
+            targetPath: model.customTargetPath,
+            appendElectronProxyFlag: model.appendElectronProxyFlag,
             proxyMode: model.proxyMode
+        )
+    }
+
+    private var selectedProfileBinding: Binding<UUID?> {
+        Binding(
+            get: { model.activeProfileID },
+            set: { newID in
+                if let newID, let chosen = model.savedProfiles.first(where: { $0.id == newID }) {
+                    model.applyAppProfile(chosen)
+                } else {
+                    model.activeProfileID = nil
+                }
+            }
         )
     }
 
     var body: some View {
         VStack(spacing: 0) {
+            sheetHeader
+            Divider()
+
             Form {
-                Section {
-                    HStack(alignment: .center, spacing: 12) {
-                        TorwaechterLogoMark(size: 38)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Record a local session")
-                                .font(.title2.bold())
-                            Text("Only route clients you control. Torwächter binds to 127.0.0.1 and never modifies macOS system proxy settings or Keychain trust.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                if !model.savedProfiles.isEmpty {
+                    Section {
+                        Picker("Saved profile", selection: selectedProfileBinding) {
+                            Text("Unsaved / One-Off Session")
+                                .tag(UUID?.none)
+                            Divider()
+                            ForEach(model.savedProfiles) { saved in
+                                Label(saved.name, systemImage: saved.targetKind.systemImage)
+                                    .tag(Optional(saved.id))
+                            }
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                Section("Target preset") {
-                    Picker("Client preset", selection: $model.selectedPreset) {
-                        ForEach(LaunchPresetKind.allCases) { preset in
-                            Label(preset.title, systemImage: preset.systemImage).tag(preset)
+                Section("Target") {
+                    Picker("Target type", selection: $model.targetKind) {
+                        ForEach(AppTargetKind.allCases) { kind in
+                            Text(kind.shortTitle).tag(kind)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: model.selectedPreset) { _, newPreset in
-                        model.applyPreset(newPreset)
-                        showAdvanced = (newPreset == .custom)
+                    .onChange(of: model.targetKind) { _, newKind in
+                        model.selectedPreset = .custom
+                        if newKind != .macOSApp {
+                            model.appendElectronProxyFlag = false
+                        }
                     }
 
-                    if model.selectedPreset == .custom {
-                        HStack {
-                            TextField("App bundle or CLI binary", text: $model.customTargetPath, prompt: Text("/Applications/Example.app or curl"))
+                    switch model.targetKind {
+                    case .macOSApp:
+                        HStack(spacing: 8) {
+                            TextField(
+                                "App bundle path",
+                                text: $model.customTargetPath,
+                                prompt: Text("/Applications/Cursor.app or /Applications/Slack.app")
+                            )
                             Button("Pick App…") { pickTargetApplication() }
-                                .help("Choose a macOS .app bundle or CLI executable to launch with scoped proxy settings")
-                        }
-                    }
-
-                    TextField("App label", text: $model.appLabel, prompt: Text("Optional app label for saved profile & bypass watcher"))
-                        .help("Friendly name used to save capture defaults and detect unproxied connections from this app")
-                        .onChange(of: model.appLabel) { _, value in
-                            if model.selectedPreset == .custom {
-                                model.loadProfile(for: value)
-                            }
+                                .help("Choose a macOS .app bundle to launch with scoped proxy settings")
                         }
 
-                    if model.selectedPreset == .claudeDesktop {
-                        Label("Uses Direct Leaf certificate trust and bypasses inspection on api.anthropic.com requests without a User-Agent. Launch a separate test instance; never disturbs a running Claude for Mac.", systemImage: "info.circle")
+                        Toggle("Append --proxy-server flag (Electron / Chromium)", isOn: $model.appendElectronProxyFlag)
+                            .help("Passes --proxy-server=http://127.0.0.1:<port> when launching Electron or Chromium apps")
+
+                    case .cliCommand:
+                        HStack(spacing: 8) {
+                            TextField(
+                                "CLI command",
+                                text: $model.customTargetPath,
+                                prompt: Text(verbatim: "curl https://example.com, node app.js, python3 script.py")
+                            )
+                            Button("Pick App…") { pickCLIExecutable() }
+                                .help("Choose a CLI binary or script executable")
+                        }
+
+                    case .genericProxy:
+                        Text("Starts 127.0.0.1:\(AppProfile.canonicalPort(model.port)) with no fixed target command. Point any HTTP/HTTPS client at it using HTTP_PROXY / HTTPS_PROXY.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                    } else {
-                        Picker("Proxy mode", selection: $model.proxyMode) {
-                            ForEach(ProxyMode.allCases) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                    }
 
-                        Text(model.proxyMode.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
-                        if model.proxyMode == .reverse {
-                            TextField("Reverse upstream origin", text: $model.reverseUpstream, prompt: Text("https://api.anthropic.com"))
-                                .help("Verified HTTPS upstream origin for ANTHROPIC_BASE_URL reverse-proxy mode")
+                    Picker("Proxy mode", selection: $model.proxyMode) {
+                        ForEach(ProxyMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
+                    .pickerStyle(.segmented)
+
+                    Text(
+                        model.proxyMode == .forward
+                            ? "Routes per-process HTTP/HTTPS via HTTP_PROXY / HTTPS_PROXY (Safe Discovery tunnels by default, or ephemeral 24h cert for listed hosts)."
+                            : "Forwards loopback HTTP requests to a verified HTTPS upstream origin with zero local TLS certificates."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    if model.proxyMode == .reverse {
+                        TextField("Reverse upstream origin", text: $model.reverseUpstream, prompt: Text(verbatim: "https://api.example.com"))
+                            .help("Verified HTTPS upstream origin for reverse-proxy mode")
+                    }
+
+                    TextField("Profile name", text: $model.appLabel, prompt: Text("e.g. Cursor, Slack, curl API check"))
+                        .help("Name stored in profiles.json and used for the direct-socket bypass watcher")
                 }
 
                 Section {
@@ -388,7 +422,7 @@ struct RecordSetupSheet: View {
                         .help("Off by default: store full headers, query values, and bodies in the local encrypted database. Turn on to redact credentials, auth headers, tokens, and Audit body values.")
                     Text(model.redactionEnabled
                          ? "On: sensitive headers, tokens, credentials, and URLs are redacted before local storage (Audit profile also withholds JSON leaf values)."
-                         : "Off (default): full headers, query values, and JSON/form bodies are stored unredacted in your local encrypted database. Public exports remain sanitized by default.")
+                         : "Off: full headers, query values, and JSON/form bodies are stored in your local encrypted SQLCipher database. Public exports remain sanitized by default.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -397,7 +431,7 @@ struct RecordSetupSheet: View {
                             .help("Comma-separated header, query, or JSON field names to redact in addition to the built-in sensitive rules")
                     }
 
-                    Picker("Profile", selection: $model.profile) {
+                    Picker("Capture profile", selection: $model.profile) {
                         ForEach(["metadata", "audit", "developer", "custom"], id: \.self) {
                             Text($0.capitalized).tag($0)
                         }
@@ -409,12 +443,27 @@ struct RecordSetupSheet: View {
                     if model.profile == "custom" {
                         TextField("Allowed fields", text: $model.include, prompt: Text("Comma-separated field names"))
                     }
+
+                    if model.proxyMode == .forward {
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField(
+                                "Inspected HTTPS hosts",
+                                text: $model.hosts,
+                                prompt: Text("Optional, comma-separated hostnames")
+                            )
+                            .help("Comma-separated hostnames to decrypt with the ephemeral session cert; leave blank for Safe Discovery Mode")
+
+                            Text("Leave blank for Safe Discovery Mode (tunnels + plain HTTP, no cert needed).")
+                                .font(.caption)
+                                .foregroundStyle(isSafeDiscoveryMode ? .teal : .secondary)
+                        }
+                    }
                 } header: {
                     HStack(spacing: 5) {
-                        Text("Capture policy")
+                        Text("Capture & Hosts")
                         HelpPopoverButton(
-                            title: "Redaction & Capture Profiles",
-                            message: "Redaction is off by default so local SQLCipher recordings keep full headers, query values, and JSON/form bodies for inspection. Enable \"Redact sensitive data\" to mask credentials, auth headers, tokens, and (in Audit profile) JSON leaf values.",
+                            title: "Safe Discovery & Capture Policy",
+                            message: "Leaving Inspected HTTPS hosts blank starts Safe Discovery Mode (plain HTTP + encrypted CONNECT tunnels with zero TLS certificates). Adding specific hostnames opts only those hosts into 24-hour ephemeral certificate inspection.",
                             tip: "Public file exports remain sanitized by default unless you explicitly opt in to an unredacted export."
                         )
                     }
@@ -425,42 +474,38 @@ struct RecordSetupSheet: View {
                         TextField("Loopback port", text: $model.port)
                             .help("Local TCP port on 127.0.0.1 for the recording proxy (default 8877)")
 
-                        TextField("Inspect HTTPS hosts", text: $model.hosts, prompt: Text("Optional, comma-separated hostnames"))
-                            .help("Comma-separated hostnames to decrypt with the session cert; leave blank for encrypted tunnels only")
-
                         Picker("Certificate mode", selection: $model.certMode) {
                             ForEach(CertMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
                             }
                         }
                         .pickerStyle(.segmented)
-                        .disabled(trimmedHosts.isEmpty)
+                        .disabled(isSafeDiscoveryMode || model.proxyMode == .reverse)
 
-                        Text(trimmedHosts.isEmpty
-                             ? "HTTPS will remain encrypted as opaque CONNECT tunnels."
-                             : model.certMode.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text(
+                            model.proxyMode == .reverse
+                                ? "Reverse proxy mode uses no local TLS certificates."
+                                : (isSafeDiscoveryMode
+                                   ? "Safe Discovery Mode active — HTTPS remains encrypted as opaque CONNECT tunnels."
+                                   : model.certMode.subtitle)
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
                         HStack(spacing: 6) {
                             TextField("Bypass inspection without User-Agent", text: $model.tunnelWithoutUA, prompt: Text("Optional hostnames"))
-                                .disabled(trimmedHosts.isEmpty)
+                                .disabled(isSafeDiscoveryMode || model.proxyMode == .reverse)
                                 .help("Hostnames to relay as encrypted tunnels when a request arrives without a User-Agent header")
                             HelpPopoverButton(
                                 title: "Bypass Inspection Without User-Agent",
-                                message: "Some apps send pinned background or updater connections without an HTTP User-Agent header. Listing a host here tells Torwächter to relay those connections as encrypted tunnels (--tunnel-without-user-agent) instead of inspecting them.",
-                                tip: "The Claude for Mac preset enables this for api.anthropic.com so background requests do not fail TLS."
+                                message: "Some desktop apps send pinned background or updater connections without an HTTP User-Agent header. Listing a host here tells Torwächter to relay those connections as encrypted tunnels (--tunnel-without-user-agent).",
+                                tip: "Useful for Electron apps that mix normal beacons with pinned background sockets."
                             )
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            Text("Advanced proxy & HTTPS options")
+                            Text("Advanced")
                                 .font(.subheadline.weight(.medium))
-                            HelpPopoverButton(
-                                title: "HTTPS Inspection & Ephemeral Certificates",
-                                message: "Without inspection hosts, Torwächter relays HTTPS as encrypted CONNECT tunnels (hosts, timings, and byte counts only). Adding hosts opts them into explicit inspection using an ephemeral 24-hour certificate written only to Application Support — never macOS Keychain.",
-                                tip: "Use Session CA (--ca-out) for Node, Python, and CLI tools like Claude Code. Use Direct Leaf (--leaf-out) for Electron/Chromium apps like Claude for Mac."
-                            )
                             Spacer()
                             if !showAdvanced {
                                 Text(advancedSummaryCaption)
@@ -482,7 +527,7 @@ struct RecordSetupSheet: View {
                             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
 
                         if !canCopyLaunchCommand {
-                            Label("A fresh 24-hour session certificate path is generated when recording starts — copy or launch from the bottom bar once active.", systemImage: "info.circle")
+                            Label("A fresh 24-hour session certificate path is generated when recording starts — copy or launch from the workspace bar once active.", systemImage: "info.circle")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -499,11 +544,8 @@ struct RecordSetupSheet: View {
                                 }
                             }
                             .disabled(!canCopyLaunchCommand)
-                            .help(canCopyLaunchCommand
-                                  ? "Copy the scoped proxy environment variables and launch command to the clipboard"
-                                  : "Start recording first so Torwächter can generate the ephemeral 24-hour session certificate path")
 
-                            if model.selectedPreset == .claudeDesktop {
+                            if model.targetKind == .macOSApp && model.appendElectronProxyFlag && model.proxyMode == .forward {
                                 Text("Includes --proxy-server for Chromium")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -515,7 +557,7 @@ struct RecordSetupSheet: View {
                         Text("Scoped launch command")
                         HelpPopoverButton(
                             title: "Explicit Per-Process Routing",
-                            message: "Torwächter routes only the single process you launch using environment variables (HTTP_PROXY, HTTPS_PROXY, and the temporary cert path) or --proxy-server. Other apps on your Mac are completely untouched.",
+                            message: "Torwächter routes only the single process you launch using environment variables (HTTP_PROXY, HTTPS_PROXY, and optional temporary cert path) or --proxy-server. Other apps on your Mac are completely untouched.",
                             tip: "No system proxy settings or macOS Keychain root certificates are ever modified."
                         )
                     }
@@ -524,59 +566,152 @@ struct RecordSetupSheet: View {
             .formStyle(.grouped)
 
             Divider()
-
-            HStack {
-                Button(savedFeedback ? "Saved ✓" : (model.appLabel.isEmpty ? "Save defaults" : "Save preset")) {
-                    model.rememberProfile()
-                    savedFeedback = true
-                    saveResetTask?.cancel()
-                    saveResetTask = Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(2))
-                        guard !Task.isCancelled else { return }
-                        savedFeedback = false
-                    }
-                }
-                .help("Remember this capture policy and redaction list for future recordings")
-
-                Spacer()
-
-                Button("Cancel") { isPresented = false }
-                    .keyboardShortcut(.cancelAction)
-
-                Button("Start & Launch in Console", systemImage: "terminal") {
-                    isPresented = false
-                    model.start(openTerminalOnReady: true)
-                }
-                .disabled(isCustomTargetMissing)
-                .help(isCustomTargetMissing
-                      ? "Pick a macOS app or enter a CLI executable path above before launching in the console"
-                      : "Start the proxy and immediately launch the target command in the in-app console")
-
-                Button("Start Proxy") {
-                    isPresented = false
-                    model.start()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .help("Start the local proxy and launch your target manually using the bottom bar controls")
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(.bar)
+            sheetFooter
         }
-        .frame(minWidth: 580, idealWidth: 640, minHeight: 480, idealHeight: 600)
+        .frame(minWidth: 620, idealWidth: 680, minHeight: 540, idealHeight: 620)
         .preferredColorScheme(model.appearance.colorScheme)
+        .onDisappear {
+            copyResetTask?.cancel()
+            saveResetTask?.cancel()
+        }
+    }
+
+    // MARK: - Pinned Header & Footer
+
+    private var sheetHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            TorwaechterLogoMark(size: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Record or Edit App Profile")
+                    .font(.title3.weight(.semibold))
+                Text("Route only clients you control via 127.0.0.1 loopback. Zero system proxy or Keychain changes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("New via Guided Setup…", systemImage: "wand.and.stars") {
+                isPresented = false
+                model.requestClaudeWizard = true
+            }
+            .controlSize(.small)
+            .help("Open the 5-step guided setup wizard for any macOS app, CLI tool, or starter template")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private var sheetFooter: some View {
+        HStack(spacing: 10) {
+            if let active = model.activeProfile {
+                Button {
+                    saveCurrentProfile(updatingID: active.id, label: "Saved")
+                } label: {
+                    Label(savedFeedback ? "\(savedFeedbackLabel) ✓" : "Save Profile", systemImage: savedFeedback ? "checkmark" : "square.and.arrow.down")
+                }
+                .help("Update “\(active.name)” in profiles.json")
+
+                Button("Save as New…") {
+                    saveCurrentProfile(updatingID: nil, label: "Saved Copy")
+                }
+                .help("Create a new reusable App Profile from these settings")
+            } else {
+                Button {
+                    saveCurrentProfile(updatingID: nil, label: "Saved")
+                } label: {
+                    Label(savedFeedback ? "\(savedFeedbackLabel) ✓" : "Save Profile", systemImage: savedFeedback ? "checkmark" : "square.and.arrow.down")
+                }
+                .help("Save these settings as a reusable App Profile in profiles.json")
+            }
+
+            Spacer()
+
+            Button("Cancel") {
+                isPresented = false
+            }
+            .keyboardShortcut(.cancelAction)
+
+            Button("Start Recording", systemImage: "record.circle") {
+                startRecordingFromSheet()
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .help("Start the local loopback proxy with the current profile settings")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    // MARK: - Actions
+
+    private func suggestedNameForSave() -> String {
+        let trimmed = model.appLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return WizardConfiguration.suggestedProfileName(
+            for: .general(model.targetKind),
+            targetPath: model.customTargetPath
+        )
+    }
+
+    private func saveCurrentProfile(updatingID: UUID?, label: String) {
+        let name = suggestedNameForSave()
+        if model.appLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.appLabel = name
+        }
+        let profile = model.currentSettingsAsProfile(id: updatingID, name: name)
+        model.saveAppProfile(profile)
+        model.rememberProfile()
+
+        savedFeedbackLabel = label
+        savedFeedback = true
+        saveResetTask?.cancel()
+        saveResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            savedFeedback = false
+        }
+    }
+
+    private func startRecordingFromSheet() {
+        if let active = model.activeProfile {
+            let updated = model.currentSettingsAsProfile(id: active.id, name: suggestedNameForSave())
+            model.saveAppProfile(updated)
+            model.markProfileUsed(id: active.id)
+        }
+        isPresented = false
+        model.start()
     }
 
     private func pickTargetApplication() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.application, .unixExecutable]
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.customTargetPath = url.path
+        let inspection = WizardPreflightChecker.inspectTarget(kind: .macOSApp, pathOrCommand: url.path)
+        if inspection.runtimeKind == .electron {
+            model.appendElectronProxyFlag = true
+            model.certMode = .leaf
+        }
+        if model.appLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.appLabel = inspection.displayName
+        }
+    }
+
+    private func pickCLIExecutable() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.unixExecutable, .item]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.customTargetPath = url.path
-        if model.appLabel.isEmpty {
-            model.appLabel = url.deletingPathExtension().lastPathComponent
+        if model.appLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.appLabel = url.lastPathComponent
         }
     }
 }

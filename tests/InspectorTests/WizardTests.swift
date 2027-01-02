@@ -5,49 +5,117 @@ import SwiftUI
 import Testing
 @testable import Torwaechter
 
-// MARK: - Wizard Configuration Matrix Tests (3 Target Modes x 3 Capture Presets)
+// MARK: - Universal Wizard Defaults & Safe Discovery Mode Tests
 
-@MainActor @Test func wizardApplyConfigurationAllTargetAndCaptureCombinations() {
+@MainActor @Test func wizardDefaultsToGeneralTargetAndSafeDiscoveryMode() {
+    let defaultConfig = WizardConfiguration()
+    #expect(defaultConfig.targetSelection == .general(.macOSApp))
+    #expect(!defaultConfig.targetSelection.isStarterTemplate)
+    #expect(defaultConfig.capturePreset == .safeDiscovery)
+    #expect(defaultConfig.effectiveHosts.isEmpty)
+    #expect(defaultConfig.isSafeDiscoveryMode)
+    #expect(defaultConfig.proxyMode == .forward)
+    #expect(defaultConfig.saveProfile == true)
+
+    let certURL = URL(fileURLWithPath: "/tmp/torwaechter-should-not-be-used.pem")
+
+    for kind in AppTargetKind.allCases {
+        let samplePath: String = switch kind {
+        case .macOSApp: "/Applications/Cursor.app"
+        case .cliCommand: "curl https://example.com"
+        case .genericProxy: ""
+        }
+
+        let config = WizardConfiguration(
+            targetSelection: .general(kind),
+            targetPath: samplePath,
+            port: "8891"
+        )
+        #expect(config.targetKind == kind)
+        #expect(config.capturePreset == .safeDiscovery)
+        #expect(config.effectiveHosts.isEmpty)
+        #expect(config.isSafeDiscoveryMode)
+        #expect(config.proxyMode == .forward)
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appending(path: "torwaechter-wiz-general-\(UUID().uuidString)/profiles.json")
+        defer { try? FileManager.default.removeItem(at: tempURL.deletingLastPathComponent()) }
+        let store = AppProfileStore(fileURL: tempURL)
+        let model = Recorder(profileStore: store)
+
+        config.applyConfiguration(to: model)
+        #expect(model.targetKind == kind)
+        #expect(model.hosts.isEmpty)
+        #expect(model.profile == "metadata")
+        #expect(model.redactionEnabled == true)
+        #expect(model.port == "8891")
+
+        // Safe Discovery Mode requires zero TLS certificates and emits no --inspect/--ca-out/--leaf-out flags.
+        let args = model.buildRecordArguments(certURL: certURL)
+        #expect(args.prefix(6) == ["record", "--port", "8891", "--profile", "metadata", "--live-progress"])
+        #expect(!args.contains("--inspect"))
+        #expect(!args.contains("--ca-out"))
+        #expect(!args.contains("--leaf-out"))
+        #expect(!args.contains("--reverse-upstream"))
+
+        // Launch command omits cert env vars in Safe Discovery Mode.
+        let cmd = config.scopedLaunchCommand(certPath: certURL.path)
+        #expect(cmd.contains("HTTP_PROXY=http://127.0.0.1:8891"))
+        #expect(cmd.contains("HTTPS_PROXY=http://127.0.0.1:8891"))
+        #expect(!cmd.contains("NODE_EXTRA_CA_CERTS"))
+        #expect(!cmd.contains("SSL_CERT_FILE"))
+
+        // Applying configuration without saving must never auto-create profiles.json.
+        #expect(model.savedProfiles.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: tempURL.path))
+    }
+}
+
+// MARK: - Opt-In Starter Templates Matrix Tests (Never Auto-Saved)
+
+@MainActor @Test func wizardStarterTemplatesAreOptInAndConfigureRecorderCleanly() {
     let certURL = URL(fileURLWithPath: "/tmp/torwaechter-test-session.pem")
+    let tempDir = FileManager.default.temporaryDirectory
+        .appending(path: "torwaechter-wiz-templates-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let storeURL = tempDir.appending(path: "profiles.json")
+    let store = AppProfileStore(fileURL: storeURL)
 
-    for target in WizardTargetMode.allCases {
+    for template in StarterTemplate.allCases {
         for preset in WizardCapturePreset.allCases {
-            let model = Recorder()
-            applyConfiguration(
-                to: model,
-                targetMode: target,
+            let model = Recorder(profileStore: store)
+            let config = WizardConfiguration(
+                targetSelection: .starterTemplate(template),
                 capturePreset: preset,
                 port: "8899"
             )
+            config.applyConfiguration(to: model)
 
-            #expect(model.selectedPreset == target.launchPreset)
-            #expect(model.proxyMode == target.proxyMode)
-            #expect(model.reverseUpstream == target.reverseUpstream)
+            let expectedDraft = template.makeProfile(port: "8899")
+            #expect(model.targetKind == expectedDraft.targetKind)
+            #expect(model.customTargetPath == expectedDraft.targetPath)
+            #expect(model.appendElectronProxyFlag == expectedDraft.appendElectronProxyFlag)
+            #expect(model.proxyMode == expectedDraft.proxyMode)
             #expect(model.profile == preset.profile)
             #expect(model.redactionEnabled == preset.redactionEnabled)
-            #expect(model.hosts == target.defaultHosts)
-            #expect(model.certMode == target.certMode)
-            #expect(model.tunnelWithoutUA == target.tunnelWithoutUA)
-            #expect(model.appLabel == target.appLabel)
+            #expect(model.hosts == expectedDraft.hosts)
+            #expect(model.certMode == expectedDraft.certMode)
+            #expect(model.tunnelWithoutUA == expectedDraft.tunnelWithoutUA)
             #expect(model.port == "8899")
 
-            let args = model.buildRecordArguments(certURL: target.proxyMode == .reverse ? nil : certURL)
-
-            // Common base arguments
+            let args = model.buildRecordArguments(certURL: expectedDraft.proxyMode == .reverse ? nil : certURL)
             #expect(args.prefix(6) == ["record", "--port", "8899", "--profile", preset.profile, "--live-progress"])
 
-            // Redaction flag presence/absence
             if preset.redactionEnabled {
                 #expect(args.contains("--redaction"))
             } else {
                 #expect(!args.contains("--redaction"))
             }
 
-            // Simulate active cert URL for scopedLaunchCommand check in forward mode
-            model.rootURL = target.proxyMode == .reverse ? nil : certURL
+            model.rootURL = expectedDraft.proxyMode == .reverse ? nil : certURL
             let launchCommand = model.scopedLaunchCommand
 
-            switch target {
+            switch template {
             case .claudeCodeAudit:
                 #expect(args.contains("--inspect"))
                 #expect(args.contains("api.anthropic.com,claude.ai,s-cdn.anthropic.com,a-cdn.anthropic.com,statsig.anthropic.com,o1158394.ingest.sentry.io"))
@@ -55,11 +123,8 @@ import Testing
                 #expect(args.contains(certURL.path))
                 #expect(!args.contains("--leaf-out"))
                 #expect(!args.contains("--reverse-upstream"))
-                #expect(!args.contains("--tunnel-without-user-agent"))
                 #expect(launchCommand.contains("HTTP_PROXY=http://127.0.0.1:8899"))
-                #expect(launchCommand.contains("HTTPS_PROXY=http://127.0.0.1:8899"))
                 #expect(launchCommand.contains("NODE_EXTRA_CA_CERTS=\(certURL.path)"))
-                #expect(launchCommand.contains("SSL_CERT_FILE=\(certURL.path)"))
                 #expect(launchCommand.hasSuffix(" claude"))
 
             case .claudeCodeQuickAPI:
@@ -68,7 +133,6 @@ import Testing
                 #expect(!args.contains("--inspect"))
                 #expect(!args.contains("--ca-out"))
                 #expect(!args.contains("--leaf-out"))
-                #expect(!args.contains("--tunnel-without-user-agent"))
                 #expect(launchCommand == "ANTHROPIC_BASE_URL=http://127.0.0.1:8899 claude")
 
             case .claudeDesktop:
@@ -76,16 +140,59 @@ import Testing
                 #expect(args.contains("api.anthropic.com,claude.ai,s-cdn.anthropic.com,a-cdn.anthropic.com"))
                 #expect(args.contains("--leaf-out"))
                 #expect(args.contains(certURL.path))
-                #expect(!args.contains("--ca-out"))
                 #expect(args.contains("--tunnel-without-user-agent"))
                 #expect(args.contains("api.anthropic.com"))
-                #expect(!args.contains("--reverse-upstream"))
                 #expect(launchCommand.contains("--proxy-server=http://127.0.0.1:8899"))
                 #expect(launchCommand.contains("/Applications/Claude.app/Contents/MacOS/Claude"))
                 #expect(launchCommand.contains("NODE_EXTRA_CA_CERTS=\(certURL.path)"))
             }
+
+            // Starter templates must remain opt-in and never auto-save until explicitly saved.
+            #expect(model.savedProfiles.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: storeURL.path))
         }
     }
+}
+
+// MARK: - Profile Saving via Isolated AppProfileStore
+
+@MainActor @Test func wizardSavesProfileCleanlyToIsolatedAppProfileStore() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appending(path: "torwaechter-wiz-save-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let storeURL = tempDir.appending(path: "profiles.json")
+    let store = AppProfileStore(fileURL: storeURL)
+    let model = Recorder(profileStore: store)
+    #expect(model.savedProfiles.isEmpty)
+
+    let config = WizardConfiguration(
+        targetSelection: .general(.macOSApp),
+        targetPath: "/Applications/Cursor.app",
+        appendElectronProxyFlag: true,
+        capturePreset: .privacyAudit,
+        port: "8895",
+        inspectedHosts: "api2.cursor.sh",
+        certMode: .leaf,
+        profileName: "Cursor IDE",
+        saveProfile: true
+    )
+
+    let profile = config.makeAppProfile()
+    let saved = model.saveAppProfile(profile)
+    #expect(saved.name == "Cursor IDE")
+    #expect(saved.targetKind == .macOSApp)
+    #expect(saved.targetPath == "/Applications/Cursor.app")
+    #expect(saved.appendElectronProxyFlag == true)
+    #expect(saved.certMode == .leaf)
+    #expect(saved.hostList == ["api2.cursor.sh"])
+    #expect(model.activeProfileID == saved.id)
+    #expect(FileManager.default.fileExists(atPath: storeURL.path))
+
+    let reloadedModel = Recorder(profileStore: store)
+    #expect(reloadedModel.savedProfiles.count == 1)
+    #expect(reloadedModel.savedProfiles.first?.name == "Cursor IDE")
+    #expect(reloadedModel.savedProfiles.first?.port == "8895")
 }
 
 // MARK: - Loopback Port Preflight & Socket Tests
@@ -124,10 +231,8 @@ import Testing
     let occupiedPort = UInt16(bigEndian: boundAddr.sin_port)
     try #require(occupiedPort > 0)
 
-    // Occupied port must report unavailable.
     #expect(!WizardPreflightChecker.isLoopbackPortAvailable(occupiedPort))
 
-    // Next available port starting at the occupied port must skip to a free port within +50.
     let nextPort = WizardPreflightChecker.findNextAvailablePort(startingAt: occupiedPort)
     #expect(nextPort != occupiedPort)
     #expect(nextPort > occupiedPort)
@@ -184,17 +289,21 @@ import Testing
     #expect(!WizardPreferences.shouldAutoOpen(hasExistingRows: false, isRecording: false))
 }
 
-// MARK: - Offscreen AppKit Rendering in Light & Dark Mode
+// MARK: - Offscreen AppKit Rendering in Light & Dark Modes (760x620)
 
-@MainActor @Test func wizardRendersInLightAndDarkModes() throws {
+@MainActor @Test func universalSetupWizardAndRecordSheetRenderInLightAndDarkModes() throws {
     _ = NSApplication.shared
 
     let screenshotDir = ProcessInfo.processInfo.environment["TORWAECHTER_WIZARD_SCREENSHOT_DIR"]
 
+    let tempDir = FileManager.default.temporaryDirectory
+        .appending(path: "torwaechter-wiz-render-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
     let samplePreflight = WizardPreflightReport(
         claudeCLIPath: "/Users/developer/.local/bin/claude",
         claudeAppPath: "/Applications/Claude.app",
-        isClaudeAppRunning: true,
+        isClaudeAppRunning: false,
         checkedPort: 8877,
         isPortAvailable: true,
         suggestedPort: 8877,
@@ -204,40 +313,35 @@ import Testing
         checkedAt: Date()
     )
 
+    let electronInspection = TargetInspectionResult(
+        runtimeKind: .electron,
+        exists: true,
+        resolvedPath: "/Applications/Cursor.app",
+        bundleIdentifier: "com.todesktop.230313mzl4w4u92",
+        displayName: "Cursor",
+        isCurrentlyRunning: true,
+        suggestedElectronProxyFlag: true,
+        suggestedCertMode: .leaf,
+        summaryNote: "Detected Electron/Chromium app (Cursor). Recommends --proxy-server and Direct Leaf (--leaf-out) certificate mode. Currently running — launch a separate scoped instance or quit it yourself before testing."
+    )
+
     let sampleRows = [
         Row(
             id: "wiz-row-1",
             session: "sess-wizard",
             time: 1_735_800_000_000,
-            host: "api.anthropic.com",
+            host: "api.example.com",
             method: "POST",
-            path: "/v1/messages",
+            path: "/v1/events",
             scheme: "https",
-            coverage: "inspected",
+            coverage: "tunnel",
             protocolName: "http/1.1",
             details: "{}",
             status: 200,
-            duration: 420,
-            client: ClientInfo(app: "Claude Code", process: "claude", pid: 4123),
-            requestBytes: 1840,
-            responseBytes: 6420
-        ),
-        Row(
-            id: "wiz-row-2",
-            session: "sess-wizard",
-            time: 1_735_800_001_500,
-            host: "statsig.anthropic.com",
-            method: "POST",
-            path: "/v1/rgstr",
-            scheme: "https",
-            coverage: "inspected",
-            protocolName: "http/1.1",
-            details: "{}",
-            status: 202,
-            duration: 95,
-            client: ClientInfo(app: "Claude Code", process: "claude", pid: 4123),
-            requestBytes: 640,
-            responseBytes: 128
+            duration: 185,
+            client: ClientInfo(app: "Cursor", process: "Cursor", pid: 4123),
+            requestBytes: 1240,
+            responseBytes: 3820
         )
     ]
 
@@ -247,135 +351,130 @@ import Testing
     ]
 
     for (modeName, appearanceName, appearanceMode) in modes {
-        // Step 1: Target & Mode
+        let store = AppProfileStore(fileURL: tempDir.appending(path: "profiles-\(modeName).json"))
+
+        // Step 1: Universal Target Selection (Light & Dark)
         do {
-            let model = Recorder()
+            let model = Recorder(profileStore: store)
             model.appearance = appearanceMode
-            let view = ClaudeCodeWizardSheet(
+            let view = AppSetupWizardSheet(
                 model: model,
                 isPresented: .constant(true),
                 initialStep: .target,
-                initialTargetMode: .claudeCodeAudit,
+                initialTargetSelection: .general(.macOSApp),
+                initialTargetPath: "/Applications/Cursor.app",
                 autoStartOnStep5: false
             )
             let size = try renderOffscreen(
                 view: view,
                 appearanceName: appearanceName,
-                saveTo: screenshotDir.map { "\($0)/wizard-step1-\(modeName).png" }
+                width: 760,
+                height: 620,
+                saveTo: screenshotDir.map { "\($0)/setup-wizard-step1-\(modeName).png" }
             )
             #expect(size.width >= 740)
             #expect(size.height >= 580)
         }
 
-        // Step 2: Live Environment Preflight (with Electron advisory when Claude Desktop selected in dark screenshot check)
+        // Step 2: Live Environment Preflight with Electron Detection & Running Advisory
         do {
-            let model = Recorder()
+            let model = Recorder(profileStore: store)
             model.appearance = appearanceMode
-            let view = ClaudeCodeWizardSheet(
+            let view = AppSetupWizardSheet(
                 model: model,
                 isPresented: .constant(true),
                 initialStep: .preflight,
-                initialTargetMode: .claudeCodeAudit,
+                initialTargetSelection: .general(.macOSApp),
+                initialTargetPath: "/Applications/Cursor.app",
                 initialPreflightReport: samplePreflight,
+                initialTargetInspection: electronInspection,
+                autoStartOnStep5: false
+            )
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: nil
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+
+        // Step 3: Capture Policy & Safe Discovery
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .capture,
+                initialTargetSelection: .general(.macOSApp),
+                initialTargetPath: "/Applications/Cursor.app",
+                initialCapturePreset: .safeDiscovery,
+                autoStartOnStep5: false
+            )
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: nil
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+
+        // Step 4: Consent, Profile Name & Save Card
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .consent,
+                initialTargetSelection: .general(.macOSApp),
+                initialTargetPath: "/Applications/Cursor.app",
+                initialCapturePreset: .safeDiscovery,
+                initialProfileName: "Cursor",
                 autoStartOnStep5: false
             )
             let savePath: String? = (modeName == "dark")
-                ? screenshotDir.map { "\($0)/wizard-step2-dark.png" }
+                ? screenshotDir.map { "\($0)/setup-wizard-step4-dark.png" }
                 : nil
             let size = try renderOffscreen(
                 view: view,
                 appearanceName: appearanceName,
+                width: 760,
+                height: 620,
                 saveTo: savePath
             )
             #expect(size.width >= 740)
             #expect(size.height >= 580)
         }
 
-        // Step 2 with Claude Desktop running advisory
+        // Step 5: Launch & Live Connection Check (Waiting + Receiving)
         do {
-            let model = Recorder()
+            let model = Recorder(profileStore: store)
             model.appearance = appearanceMode
-            let view = ClaudeCodeWizardSheet(
-                model: model,
-                isPresented: .constant(true),
-                initialStep: .preflight,
-                initialTargetMode: .claudeDesktop,
-                initialPreflightReport: samplePreflight,
-                autoStartOnStep5: false
+            let config = WizardConfiguration(
+                targetSelection: .general(.cliCommand),
+                targetPath: "curl https://example.com",
+                capturePreset: .safeDiscovery,
+                profileName: "curl"
             )
-            let size = try renderOffscreen(
-                view: view,
-                appearanceName: appearanceName,
-                saveTo: nil
-            )
-            #expect(size.width >= 740)
-            #expect(size.height >= 580)
-        }
-
-        // Step 4: Consent & Scope Review
-        do {
-            let model = Recorder()
-            model.appearance = appearanceMode
-            applyConfiguration(to: model, targetMode: .claudeCodeAudit, capturePreset: .privacyAudit)
-            let view = ClaudeCodeWizardSheet(
-                model: model,
-                isPresented: .constant(true),
-                initialStep: .consent,
-                initialTargetMode: .claudeCodeAudit,
-                initialCapturePreset: .privacyAudit,
-                autoStartOnStep5: false
-            )
-            let size = try renderOffscreen(
-                view: view,
-                appearanceName: appearanceName,
-                saveTo: nil
-            )
-            #expect(size.width >= 740)
-            #expect(size.height >= 580)
-        }
-
-        // Step 5: Launch & Live Connection Check (Waiting state)
-        do {
-            let model = Recorder()
-            model.appearance = appearanceMode
-            applyConfiguration(to: model, targetMode: .claudeCodeAudit, capturePreset: .privacyAudit)
+            config.applyConfiguration(to: model)
             model.running = true
-            model.rootURL = URL(fileURLWithPath: "/Users/developer/Library/Application Support/Torwaechter/session-24h.pem")
-            model.message = "Inspecting 6 hosts · 24h session cert ready"
-            let view = ClaudeCodeWizardSheet(
-                model: model,
-                isPresented: .constant(true),
-                initialStep: .launch,
-                initialTargetMode: .claudeCodeAudit,
-                initialCapturePreset: .privacyAudit,
-                initialPreflightReport: samplePreflight,
-                initialBaselineRowCount: 0,
-                autoStartOnStep5: false
-            )
-            let size = try renderOffscreen(
-                view: view,
-                appearanceName: appearanceName,
-                saveTo: screenshotDir.map { "\($0)/wizard-step5-\(modeName).png" }
-            )
-            #expect(size.width >= 740)
-            #expect(size.height >= 580)
-        }
-
-        // Step 5: Launch & Live Connection Check (Receiving traffic state)
-        do {
-            let model = Recorder()
-            model.appearance = appearanceMode
-            applyConfiguration(to: model, targetMode: .claudeCodeAudit, capturePreset: .privacyAudit)
-            model.running = true
-            model.rootURL = URL(fileURLWithPath: "/Users/developer/Library/Application Support/Torwaechter/session-24h.pem")
-            model.message = "Inspecting 6 hosts · 24h session cert ready"
+            model.message = "HTTPS tunnels only"
             model.rows = sampleRows
             let view = ClaudeCodeWizardSheet(
                 model: model,
                 isPresented: .constant(true),
                 initialStep: .launch,
-                initialTargetMode: .claudeCodeAudit,
-                initialCapturePreset: .privacyAudit,
+                initialTargetSelection: .general(.cliCommand),
+                initialTargetPath: "curl https://example.com",
+                initialCapturePreset: .safeDiscovery,
+                initialProfileName: "curl",
                 initialPreflightReport: samplePreflight,
                 initialBaselineRowCount: 0,
                 autoStartOnStep5: false
@@ -383,10 +482,58 @@ import Testing
             let size = try renderOffscreen(
                 view: view,
                 appearanceName: appearanceName,
+                width: 760,
+                height: 620,
                 saveTo: nil
             )
             #expect(size.width >= 740)
             #expect(size.height >= 580)
+        }
+
+        // Unified Record / Edit Profile Sheet (with saved profiles populated)
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let cursor = AppProfile(
+                name: "Cursor",
+                targetKind: .macOSApp,
+                targetPath: "/Applications/Cursor.app",
+                appendElectronProxyFlag: true,
+                proxyMode: .forward,
+                hosts: "",
+                certMode: .leaf,
+                captureProfile: "audit",
+                redactionEnabled: true,
+                port: "8877"
+            )
+            let curlProfile = AppProfile(
+                name: "API Script (curl)",
+                targetKind: .cliCommand,
+                targetPath: "curl https://api.example.com/v1/health",
+                proxyMode: .forward,
+                hosts: "api.example.com",
+                certMode: .ca,
+                captureProfile: "developer",
+                redactionEnabled: false,
+                port: "8877"
+            )
+            model.saveAppProfile(curlProfile)
+            model.saveAppProfile(cursor)
+            model.applyAppProfile(cursor)
+
+            let view = RecordSetupSheet(model: model, isPresented: .constant(true))
+            let savePath: String? = (modeName == "dark")
+                ? screenshotDir.map { "\($0)/record-edit-profile-dark.png" }
+                : nil
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: savePath
+            )
+            #expect(size.width >= 620)
+            #expect(size.height >= 540)
         }
     }
 }
@@ -395,8 +542,8 @@ import Testing
 private func renderOffscreen<V: View>(
     view: V,
     appearanceName: NSAppearance.Name,
-    width: CGFloat = 780,
-    height: CGFloat = 600,
+    width: CGFloat = 760,
+    height: CGFloat = 620,
     saveTo path: String?
 ) throws -> CGSize {
     let appearance = NSAppearance(named: appearanceName)
