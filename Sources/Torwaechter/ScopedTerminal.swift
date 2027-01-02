@@ -7,6 +7,7 @@ import SwiftUI
 
 @MainActor final class ScopedTerminalSession: ObservableObject {
     @Published var output: String = ""
+    @Published var rawOutput: String = ""
     @Published var isRunning: Bool = false
     @Published var exitCode: Int32?
     @Published var lastCommand: String = ""
@@ -17,6 +18,16 @@ import SwiftUI
     private var masterFD: Int32 = -1
     private var readSource: DispatchSourceRead?
     private static let maxBufferBytes = 256 * 1024
+
+    /// Best source for colored rendering (prefers raw ANSI stream, falls back to plain output if populated directly).
+    var displaySource: String {
+        rawOutput.isEmpty ? output : rawOutput
+    }
+
+    /// Best source for plain-text copy and search match counting.
+    var plainText: String {
+        output.isEmpty ? Self.stripANSI(rawOutput) : output
+    }
 
     /// Strips ANSI CSI/OSC escape sequences and normalizes CRLF for crisp readable output.
     nonisolated static func stripANSI(_ raw: String) -> String {
@@ -74,8 +85,8 @@ import SwiftUI
                 }
             }
             if !chunks.isEmpty {
-                let cleaned = ScopedTerminalSession.stripANSI(String(decoding: chunks, as: UTF8.self))
-                onChunk(cleaned)
+                let rawChunk = String(decoding: chunks, as: UTF8.self)
+                onChunk(rawChunk)
             }
         }
         source.setCancelHandler {
@@ -106,7 +117,12 @@ import SwiftUI
         if !output.isEmpty && !output.hasSuffix("\n") {
             output.append("\n")
         }
-        output.append("$ \(trimmed)\n")
+        if !rawOutput.isEmpty && !rawOutput.hasSuffix("\n") {
+            rawOutput.append("\n")
+        }
+        let promptLine = "$ \(trimmed)\n"
+        output.append(promptLine)
+        rawOutput.append(promptLine)
 
         var master: Int32 = -1
         var slave: Int32 = -1
@@ -131,11 +147,14 @@ import SwiftUI
 
         var env = ProcessInfo.processInfo.environment
         env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        env["CLICOLOR"] = "1"
+        env["CLICOLOR_FORCE"] = "1"
         proc.environment = env
 
-        let source = Self.makePTYReadSource(masterFD: master) { [weak self] cleaned in
+        let source = Self.makePTYReadSource(masterFD: master) { [weak self] rawChunk in
             Task { @MainActor [weak self] in
-                self?.appendOutput(cleaned)
+                self?.appendRawChunk(rawChunk)
             }
         }
 
@@ -159,7 +178,7 @@ import SwiftUI
             source.resume()
             source.cancel()
             launchError = error.localizedDescription
-            appendOutput("[Failed to launch: \(error.localizedDescription)]\n")
+            appendRawChunk("[Failed to launch: \(error.localizedDescription)]\n")
         }
     }
 
@@ -174,7 +193,7 @@ import SwiftUI
             src.cancel()
         }
         readSource = nil
-        appendOutput("\n[Process exited with status \(status)]\n")
+        appendRawChunk("\n[Process exited with status \(status)]\n")
     }
 
     func sendLine(_ text: String) {
@@ -210,26 +229,37 @@ import SwiftUI
 
     func clear() {
         output = ""
+        rawOutput = ""
         launchError = ""
     }
 
     func copyOutput() {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(output, forType: .string)
+        pb.setString(plainText, forType: .string)
     }
 
-    private func appendOutput(_ text: String) {
-        guard !text.isEmpty else { return }
-        output.append(text)
-        if output.utf8.count > Self.maxBufferBytes {
-            let suffix = String(output.suffix(Self.maxBufferBytes / 2))
-            output = "… [earlier output truncated]\n" + suffix
+    private func appendRawChunk(_ rawChunk: String) {
+        guard !rawChunk.isEmpty else { return }
+
+        rawOutput.append(rawChunk)
+        if rawOutput.utf8.count > Self.maxBufferBytes {
+            let suffix = String(rawOutput.suffix(Self.maxBufferBytes / 2))
+            rawOutput = "\u{001B}[0m… [earlier output truncated]\n" + suffix
+        }
+
+        let cleaned = Self.stripANSI(rawChunk)
+        if !cleaned.isEmpty {
+            output.append(cleaned)
+            if output.utf8.count > Self.maxBufferBytes {
+                let suffix = String(output.suffix(Self.maxBufferBytes / 2))
+                output = "… [earlier output truncated]\n" + suffix
+            }
         }
     }
 }
 
-// MARK: - In-App Scoped Terminal View
+// MARK: - In-App Scoped Terminal View (ANSI Colored Pro Console)
 
 struct ScopedTerminalView: View {
     @ObservedObject var model: Recorder
@@ -238,7 +268,12 @@ struct ScopedTerminalView: View {
     var onExpandToTab: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
     var onStartRecording: (() -> Void)? = nil
+    var embeddedInDrawer: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
     @State private var inputLine = ""
+    @State private var searchQuery = ""
+    @State private var filterMatchingLines = false
     @State private var copiedOutput = false
     @State private var copyResetTask: Task<Void, Never>?
 
@@ -250,46 +285,142 @@ struct ScopedTerminalView: View {
     }
 
     private var statusAccent: Color {
-        if terminal.isRunning { return .green }
-        if let code = terminal.exitCode, code != 0 { return .orange }
+        if terminal.isRunning { return TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme) }
+        if let code = terminal.exitCode, code != 0 {
+            return TorwaechterTheme.statusColor(400, tier: .inspected, scheme: colorScheme)
+        }
         return .secondary
     }
 
     private var statusLabel: String {
         if terminal.isRunning, let pid = terminal.childPID {
-            return compact ? "Scoped Terminal · PID \(pid)" : "Running · PID \(pid)"
+            return compact ? "Scoped Terminal · PID \(String(pid))" : "Running · PID \(String(pid))"
         }
         if let code = terminal.exitCode {
-            return compact ? "Scoped Terminal · Exited (\(code))" : "Exited (\(code))"
+            return compact ? "Scoped Terminal · Exited (\(String(code)))" : "Exited (\(String(code)))"
         }
         return "Scoped Terminal"
     }
 
+    private var trimmedSearch: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasOutput: Bool {
+        !terminal.displaySource.isEmpty
+    }
+
+    private var searchMatchCount: Int {
+        guard !trimmedSearch.isEmpty else { return 0 }
+        return ANSIRenderer.matchCount(in: terminal.plainText, query: trimmedSearch)
+    }
+
+    private var filteredRawSource: String {
+        let source = terminal.displaySource
+        guard filterMatchingLines, !trimmedSearch.isEmpty else { return source }
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+        let matching = lines.filter { line in
+            let plain = ScopedTerminalSession.stripANSI(String(line))
+            return plain.localizedCaseInsensitiveContains(trimmedSearch)
+        }
+        return matching.map(String.init).joined(separator: "\n")
+    }
+
+    private var renderedConsoleText: AttributedString {
+        ANSIRenderer.render(
+            filteredRawSource,
+            scheme: colorScheme,
+            highlightSemantics: true,
+            searchQuery: trimmedSearch
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Controls Header (.bar surface + refined status pill)
+            // Controls Header
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusAccent)
-                        .frame(width: 7, height: 7)
-                    Text(statusLabel)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(terminal.isRunning || (terminal.exitCode != nil && terminal.exitCode != 0) ? statusAccent : Color.secondary)
-                        .monospacedDigit()
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(statusAccent.opacity(0.12), in: Capsule())
-                .overlay(Capsule().strokeBorder(statusAccent.opacity(0.24), lineWidth: 0.75))
+                if !embeddedInDrawer {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusAccent)
+                            .frame(width: 7, height: 7)
+                        Text(statusLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(
+                                terminal.isRunning || (terminal.exitCode != nil && terminal.exitCode != 0)
+                                    ? statusAccent
+                                    : Color.secondary
+                            )
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(TorwaechterTheme.badgeFill(statusAccent, scheme: colorScheme), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(TorwaechterTheme.badgeStroke(statusAccent, scheme: colorScheme), lineWidth: 0.75)
+                    )
 
-                HelpPopoverButton(
-                    title: "Scoped Console vs. Terminal.app",
-                    message: "The built-in Scoped Console streams stdout/stderr logs and supports line-by-line standard input side-by-side with live traffic charts. ANSI escape codes are stripped for readability.",
-                    tip: "For full-screen interactive TUIs (such as Claude Code), use External Terminal to launch the exact same scoped command in macOS Terminal.app."
+                    HelpPopoverButton(
+                        title: "Scoped Console vs. Terminal.app",
+                        message: "The built-in Scoped Console streams ANSI-colored stdout/stderr logs and supports line-by-line standard input side-by-side with live traffic charts.",
+                        tip: "For full-screen interactive TUIs (such as Claude Code), use External Terminal to launch the exact same scoped command in macOS Terminal.app or iTerm2."
+                    )
+                }
+
+                // Inline in-console Search field
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    TextField("Search console…", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minWidth: 110, maxWidth: compact ? 180 : 220)
+                    if !trimmedSearch.isEmpty {
+                        Text("\(searchMatchCount)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(searchMatchCount > 0 ? Color.primary : Color.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(TorwaechterTheme.subtleTint(for: colorScheme), in: Capsule())
+
+                        Button {
+                            filterMatchingLines.toggle()
+                        } label: {
+                            Image(systemName: filterMatchingLines ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(filterMatchingLines ? Color.accentColor : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(filterMatchingLines ? "Showing only matching lines" : "Filter to matching lines only")
+
+                        Button {
+                            searchQuery = ""
+                            filterMatchingLines = false
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear console search")
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(
+                    TorwaechterTheme.elevatedBackground(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
                 )
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if terminal.isRunning {
                     Button("Ctrl-C", systemImage: "bolt.slash") {
@@ -298,7 +429,7 @@ struct ScopedTerminalView: View {
                     .controlSize(.small)
                     .help("Send interrupt signal (SIGINT) to the running scoped process")
 
-                    Button("Stop Process", systemImage: "stop.fill") {
+                    Button(compact ? "Stop" : "Stop Process", systemImage: "stop.fill") {
                         terminal.stop()
                     }
                     .controlSize(.small)
@@ -313,7 +444,10 @@ struct ScopedTerminalView: View {
                     .help(model.running ? "Launch the scoped target inside this terminal." : "Start recording first to launch a scoped session.")
                 }
 
-                Button(copiedOutput ? "Copied" : (compact ? "Copy" : "Copy Output"), systemImage: copiedOutput ? "checkmark" : "doc.on.doc") {
+                Button(
+                    copiedOutput ? "Copied" : (compact ? "Copy" : "Copy Plain Text"),
+                    systemImage: copiedOutput ? "checkmark" : "doc.on.doc"
+                ) {
                     terminal.copyOutput()
                     copiedOutput = true
                     copyResetTask?.cancel()
@@ -324,8 +458,8 @@ struct ScopedTerminalView: View {
                     }
                 }
                 .controlSize(.small)
-                .disabled(terminal.output.isEmpty)
-                .help("Copy all captured console output to the clipboard")
+                .disabled(!hasOutput)
+                .help("Copy captured console output as clean plain text")
 
                 Button("Clear", systemImage: "trash") {
                     terminal.clear()
@@ -333,7 +467,7 @@ struct ScopedTerminalView: View {
                     copyResetTask?.cancel()
                 }
                 .controlSize(.small)
-                .disabled(terminal.output.isEmpty)
+                .disabled(!hasOutput)
                 .help("Clear the console buffer (does not affect recorded traffic)")
 
                 if compact {
@@ -355,7 +489,7 @@ struct ScopedTerminalView: View {
                     .help("Open in macOS Terminal.app (best for full-screen interactive TUIs)")
                 }
 
-                if let onExpandToTab {
+                if !embeddedInDrawer, let onExpandToTab {
                     Button {
                         onExpandToTab()
                     } label: {
@@ -367,7 +501,7 @@ struct ScopedTerminalView: View {
                     .accessibilityLabel("Expand to Terminal tab")
                 }
 
-                if let onClose {
+                if !embeddedInDrawer, let onClose {
                     Button {
                         onClose()
                     } label: {
@@ -380,51 +514,58 @@ struct ScopedTerminalView: View {
                 }
             }
             .padding(.horizontal, compact ? 12 : 14)
-            .padding(.vertical, compact ? 7 : 9)
-            .background(.bar)
+            .padding(.vertical, compact ? 6 : 8)
+            .background(embeddedInDrawer ? TorwaechterTheme.elevatedBackground(for: colorScheme) : Color.clear)
+            .background(embeddedInDrawer ? AnyShapeStyle(Color.clear) : AnyShapeStyle(.bar))
 
             Divider()
 
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 // Command preview strip (full tab only, keeps drawer compact)
                 if !compact {
-                    Text(activeCommand)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            Color(nsColor: .controlBackgroundColor),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
-                        )
+                    HStack(spacing: 8) {
+                        Image(systemName: "terminal")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(ANSIRenderer.render(activeCommand, scheme: colorScheme, highlightSemantics: true))
+                            .font(.system(.caption2, design: .monospaced))
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        TorwaechterTheme.elevatedBackground(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                    )
                 }
 
                 if !terminal.launchError.isEmpty {
                     Text(terminal.launchError)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(SyntaxPalette.forScheme(colorScheme).logError)
                 }
 
-                // Live Scrollable Console Output
+                // Live Scrollable ANSI-Colored Console Output
                 ScrollViewReader { proxy in
                     ScrollView([.vertical, .horizontal]) {
                         VStack(alignment: .leading, spacing: 0) {
-                            if terminal.output.isEmpty {
+                            if !hasOutput {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Text(model.running
-                                         ? (compact
-                                            ? "Click \"Run\" above to launch the configured target and stream its stdout/stderr here."
-                                            : "Click \"Run Scoped Command\" above to launch the configured target and stream its stdout/stderr here.")
-                                         : "Start recording first, then launch a scoped process here to inspect its live output alongside traffic charts.")
-                                        .font(.system(.caption, design: .monospaced))
-                                        .foregroundStyle(.secondary)
+                                    Text(
+                                        model.running
+                                            ? (compact
+                                                ? "Click \"Run\" above to launch the configured target and stream ANSI-colored stdout/stderr here."
+                                                : "Click \"Run Scoped Command\" above to launch the configured target and stream ANSI-colored stdout/stderr here.")
+                                            : "Start recording first, then launch a scoped process here to inspect its live ANSI output alongside traffic charts."
+                                    )
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDimFg)
                                     if !model.running, let onStartRecording {
                                         Button("Start Recording…", systemImage: "record.circle") {
                                             onStartRecording()
@@ -435,9 +576,15 @@ struct ScopedTerminalView: View {
                                     }
                                 }
                                 .padding(12)
-                            } else {
-                                Text(terminal.output)
+                            } else if filterMatchingLines && !trimmedSearch.isEmpty && filteredRawSource.isEmpty {
+                                Text("No console lines match \"\(trimmedSearch)\".")
                                     .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDimFg)
+                                    .padding(12)
+                            } else {
+                                Text(renderedConsoleText)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .lineSpacing(2.5)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(12)
@@ -449,13 +596,16 @@ struct ScopedTerminalView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(
-                        Color(nsColor: .textBackgroundColor),
+                        TorwaechterTheme.consoleBackground(for: colorScheme),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.11), lineWidth: 1)
+                            .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
                     )
+                    .onChange(of: terminal.rawOutput.count) { _, _ in
+                        proxy.scrollTo("terminal-bottom", anchor: .bottom)
+                    }
                     .onChange(of: terminal.output.count) { _, _ in
                         proxy.scrollTo("terminal-bottom", anchor: .bottom)
                     }
@@ -463,6 +613,9 @@ struct ScopedTerminalView: View {
 
                 // Interactive stdin input bar
                 HStack(spacing: 8) {
+                    Text("$")
+                        .font(.system(.caption, design: .monospaced).bold())
+                        .foregroundStyle(terminal.isRunning ? SyntaxPalette.forScheme(colorScheme).key : .secondary)
                     TextField("Send input to scoped process…", text: $inputLine)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.caption, design: .monospaced))
@@ -478,7 +631,7 @@ struct ScopedTerminalView: View {
             .padding(.horizontal, compact ? 12 : 14)
             .padding(.vertical, compact ? 8 : 10)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(TorwaechterTheme.canvasBackground(for: colorScheme))
     }
 
     private func openInExternalTerminal() {
