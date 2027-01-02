@@ -7,6 +7,7 @@
 Load only the document matching the task:
 
 - **User behavior, CLI flags, profiles, exports, inspector UI** → [docs/user-guide.md](docs/user-guide.md)
+- **End-to-end Claude Code auditing workflow (Torwächter + `eslogger` + Hopper Reverse Toolkit)** → [docs/claude-code-audit-deep-dive.md](docs/claude-code-audit-deep-dive.md)
 - **Module map, proxy/storage architecture, custom rules, Wasm plugins, packaging & Network Extension signing** → [docs/developer-guide.md](docs/developer-guide.md) and [ARCHITECTURE.md](ARCHITECTURE.md)
 - **Test suites, release gate, benchmarks, loopback TLS fixtures** → [docs/testing-guide.md](docs/testing-guide.md) and [LOCAL-VALIDATION.md](LOCAL-VALIDATION.md)
 - **GitHub Pages website & release notes** → [site/index.html](site/index.html), [site/guide.html](site/guide.html), and [CHANGELOG.md](CHANGELOG.md)
@@ -14,7 +15,7 @@ Load only the document matching the task:
 
 ## Hard Invariants
 
-- **Explicit consent only.** Torwächter binds to IPv4 loopback and never modifies macOS system proxy settings, installs trusted root certificates, bypasses certificate pinning, or disables upstream TLS verification.
+- **Explicit consent only.** Torwächter binds to IPv4 loopback and never modifies macOS system proxy settings, installs trusted root certificates, bypasses certificate pinning, disables upstream TLS verification, or runs automatic external DNS lookups against observed hosts (CNAME checks in the Trust tab are strictly user-clicked opt-in).
 - **Keep secrets ephemeral.** Session signing keys remain in memory only; never write private keys or raw unredacted captures to disk or Git. Keep private local reports under `local-reports/` (Git-ignored). Saved App Profiles live under `~/Library/Application Support/Torwaechter/profiles.json` (`0600`, starts empty with no hardcoded app fixation).
 - **Preserve primary failure evidence.** Never replay encrypted operations or suppress/reclassify primary TLS or TCP reset errors.
 - **Primary release target:** Apple Silicon macOS (15+). Set `MACOSX_DEPLOYMENT_TARGET=15.0` and `CARGO_TARGET_DIR="$PWD/target"` when invoking Cargo directly. Use plain Git for branches, merges, and pushes.

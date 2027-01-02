@@ -79,6 +79,174 @@ struct FingerprintingGridSummary: Sendable, Equatable {
     let cells: [BaselineGridItem]
 }
 
+struct SensitiveTrackerContextField: Identifiable, Sendable, Equatable {
+    let key: String
+    let label: String
+    let detail: String
+    let value: String?
+    let status: FieldCaptureStatus
+
+    var id: String { key }
+}
+
+enum CNAMELookupState: Sendable, Equatable {
+    case idle
+    case resolving
+    case resolved(CNAMELookupResult)
+    case unavailable(String)
+}
+
+struct CNAMELookupResult: Sendable, Equatable {
+    let queriedHost: String
+    let cnameChain: [String]
+    let resolvedAddresses: [String]
+    let queriedDomain: String
+    let targetDomain: String?
+
+    var isThirdPartyCloaking: Bool {
+        guard let targetDomain, !cnameChain.isEmpty else { return false }
+        return targetDomain != queriedDomain
+    }
+}
+
+enum CNAMEResolver {
+    private static let multiLabelSuffixes: Set<String> = [
+        "co.uk", "org.uk", "gov.uk", "ac.uk", "net.uk",
+        "com.au", "net.au", "org.au", "edu.au",
+        "co.jp", "ne.jp", "or.jp", "go.jp",
+        "com.br", "com.cn", "co.nz", "co.in", "com.sg", "co.kr", "com.hk", "com.tw"
+    ]
+
+    /// Extracts and validates a DNS hostname (no port, no IP literal, no flags/metacharacters).
+    static func normalizedHostname(from rawHost: String) -> String? {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return nil }
+        if host.hasPrefix("[") {
+            return nil // IPv6 literal
+        }
+        if let colon = host.firstIndex(of: ":") {
+            host = String(host[..<colon])
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        host = host.lowercased()
+        guard !host.isEmpty, host.count <= 253, !host.hasPrefix("-") else { return nil }
+
+        // Reject IPv4 literals and single-label loopback/local names.
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return nil }
+        if labels.count == 4 && labels.allSatisfy({ Int($0) != nil }) {
+            return nil
+        }
+
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63 else { return nil }
+            guard !label.hasPrefix("-"), !label.hasSuffix("-") else { return nil }
+            guard label.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        }
+        return host
+    }
+
+    static func registrableDomain(for host: String) -> String {
+        let labels = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .split(separator: ".")
+            .map(String.init)
+        guard labels.count >= 2 else { return host.lowercased() }
+        let lastTwo = "\(labels[labels.count - 2]).\(labels[labels.count - 1])"
+        if labels.count >= 3 && multiLabelSuffixes.contains(lastTwo) {
+            return "\(labels[labels.count - 3]).\(lastTwo)"
+        }
+        return lastTwo
+    }
+
+    static func parseDigAnswer(_ output: String, queriedHost: String) -> CNAMELookupResult {
+        var chain: [String] = []
+        var addresses: [String] = []
+
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix(";") { continue }
+            let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+            // Expected answer format: NAME TTL CLASS TYPE RDATA
+            guard parts.count >= 5 else { continue }
+            let recordType = parts[3].uppercased()
+            let rdata = parts[4].trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+            if recordType == "CNAME", !rdata.isEmpty {
+                if !chain.contains(rdata) {
+                    chain.append(rdata)
+                }
+            } else if (recordType == "A" || recordType == "AAAA"), !rdata.isEmpty {
+                if !addresses.contains(rdata) {
+                    addresses.append(rdata)
+                }
+            }
+        }
+
+        let queriedDomain = registrableDomain(for: queriedHost)
+        let targetDomain = chain.last.map { registrableDomain(for: $0) }
+        return CNAMELookupResult(
+            queriedHost: queriedHost,
+            cnameChain: chain,
+            resolvedAddresses: addresses,
+            queriedDomain: queriedDomain,
+            targetDomain: targetDomain
+        )
+    }
+
+    private static func runDig(host: String, recordType: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/dig")
+        process.arguments = ["+noall", "+answer", "+time=3", "+tries=1", "--", host, recordType]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        try process.run()
+        process.waitUntilExit()
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        if process.terminationStatus != 0 {
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let errText = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(
+                domain: "Torwaechter.CNAMEResolver",
+                code: Int(process.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? "DNS query failed (exit \(process.terminationStatus))." : errText]
+            )
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func lookup(rawHost: String) async -> CNAMELookupState {
+        guard let cleanHost = normalizedHostname(from: rawHost) else {
+            return .unavailable("CNAME lookup applies to domain hostnames (not IP literals or loopback hosts).")
+        }
+        return await Task.detached(priority: .userInitiated) {
+            do {
+                let answerA = try runDig(host: cleanHost, recordType: "A")
+                var result = parseDigAnswer(answerA, queriedHost: cleanHost)
+                if result.cnameChain.isEmpty {
+                    let answerCNAME = try runDig(host: cleanHost, recordType: "CNAME")
+                    let cnameOnly = parseDigAnswer(answerCNAME, queriedHost: cleanHost)
+                    if !cnameOnly.cnameChain.isEmpty {
+                        result = CNAMELookupResult(
+                            queriedHost: cleanHost,
+                            cnameChain: cnameOnly.cnameChain,
+                            resolvedAddresses: result.resolvedAddresses,
+                            queriedDomain: result.queriedDomain,
+                            targetDomain: cnameOnly.targetDomain
+                        )
+                    }
+                }
+                return .resolved(result)
+            } catch {
+                return .unavailable(error.localizedDescription)
+            }
+        }.value
+    }
+}
+
 struct LLMTurnPreview: Identifiable, Sendable, Equatable {
     let id: Int
     let role: String
@@ -492,6 +660,50 @@ enum DetailFieldExtractor {
         return raw
     }
 
+    static func sensitiveTrackerContext(for row: Row) -> [SensitiveTrackerContextField] {
+        let trackerFindings = row.findings.filter {
+            $0.category == "fingerprinting" || $0.category == "telemetry"
+        }
+        guard !trackerFindings.isEmpty else { return [] }
+
+        let definitions: [(key: String, label: String, detail: String)] = [
+            ("t", "Page / Chat Title", "Can expose active conversation, workspace, or document titles."),
+            ("u", "Full URL", "Can expose full page or chat URLs, slugs, and resource IDs."),
+            ("rf", "HTTP Referrer", "Reveals the previous URL or navigation origin."),
+            ("uu", "Persistent User UUID", "Cross-session identifier linking beacons to the same user."),
+            ("ui", "User / Account ID", "Account-linked identifier sent alongside tracking signals.")
+        ]
+
+        var queryLookup: [String: String] = [:]
+        for pair in row.query {
+            queryLookup[pair.key] = pair.value
+        }
+
+        var flaggedKeys = Set<String>()
+        for finding in trackerFindings {
+            if let explicit = finding.sensitiveContextFields {
+                flaggedKeys.formUnion(explicit)
+            }
+        }
+        // Fallback for older sessions stored before sensitive_context_fields existed.
+        for def in definitions where queryLookup[def.key] != nil {
+            flaggedKeys.insert(def.key)
+        }
+
+        return definitions.compactMap { def in
+            guard flaggedKeys.contains(def.key) else { return nil }
+            let val = queryLookup[def.key]
+            let status: FieldCaptureStatus = val.map { classify(value: $0) } ?? .withheld
+            return SensitiveTrackerContextField(
+                key: def.key,
+                label: def.label,
+                detail: def.detail,
+                value: val,
+                status: status
+            )
+        }
+    }
+
     static func fingerprintingGrid(for row: Row) -> FingerprintingGridSummary? {
         guard let finding = row.findings.first(where: { $0.category == "fingerprinting" }) else {
             return nil
@@ -795,6 +1007,10 @@ private struct OverviewTabView: View {
         DetailFieldExtractor.fingerprintingGrid(for: row)
     }
 
+    private var sensitiveTrackerContext: [SensitiveTrackerContextField] {
+        DetailFieldExtractor.sensitiveTrackerContext(for: row)
+    }
+
     private var llmSummary: LLMExchangeSummary? {
         DetailFieldExtractor.llmSummary(for: row)
     }
@@ -911,6 +1127,10 @@ private struct OverviewTabView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                }
+
+                if !sensitiveTrackerContext.isEmpty {
+                    SensitiveTrackerContextCard(items: sensitiveTrackerContext)
                 }
 
                 if let grid = fingerprintGrid {
@@ -1379,6 +1599,100 @@ private struct FailureHighlightCard: View {
                 Button("View Failure Evidence →", action: onViewFailureEvidence)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct SensitiveTrackerContextCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let items: [SensitiveTrackerContextField]
+
+    private var alertTint: Color {
+        TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+    }
+
+    var body: some View {
+        ProCard(tint: alertTint, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.badge.shield.exclamationmark.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(alertTint)
+                    Text("SENSITIVE CONTEXT ON TRACKER BEACON")
+                        .font(.system(size: 11, weight: .semibold))
+                        .tracking(0.5)
+                        .foregroundStyle(alertTint)
+                    Spacer()
+                    Text("\(items.count)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(alertTint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(TorwaechterTheme.badgeFill(alertTint, scheme: colorScheme), in: Capsule())
+                }
+
+                Text("This tracking/fingerprinting beacon includes user or session context fields alongside device signals:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Rectangle()
+                    .fill(TorwaechterTheme.hairline(for: colorScheme))
+                    .frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(items) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(item.key)
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(alertTint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(TorwaechterTheme.badgeFill(alertTint, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(TorwaechterTheme.badgeStroke(alertTint, scheme: colorScheme), lineWidth: 0.75)
+                                )
+                                .frame(minWidth: 28)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.label)
+                                    .font(.caption.weight(.semibold))
+                                Text(item.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            Spacer(minLength: 6)
+
+                            if let val = item.value {
+                                if let sentinel = ProSentinelPill(sentinel: val) {
+                                    sentinel
+                                } else {
+                                    Text(val)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.trailing)
+                                        .lineLimit(2)
+                                        .textSelection(.enabled)
+                                }
+                            } else {
+                                ProSentinelPill(sentinel: "[withheld]")
+                            }
+                        }
+
+                        if item.id != items.last?.id {
+                            Rectangle()
+                                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                                .frame(height: 1)
+                                .opacity(0.45)
+                        }
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -2372,6 +2686,9 @@ private struct ConnectionTrustTabView: View {
                     .foregroundStyle(.secondary)
                 }
 
+                // Opt-In DNS & CNAME Cloaking Check Card (zero automatic lookups)
+                DNSCloakingCheckCard(host: row.host)
+
                 // Visibility & Scope Boundary Card
                 InspectorSectionCard(
                     title: "Visibility & Scope Boundary",
@@ -2414,6 +2731,180 @@ private struct ConnectionTrustTabView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct DNSCloakingCheckCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let host: String
+    @State private var lookupState: CNAMELookupState = .idle
+    @State private var activeTask: Task<Void, Never>?
+
+    private var cleanHost: String? {
+        CNAMEResolver.normalizedHostname(from: host)
+    }
+
+    private var cardTint: Color? {
+        if case .resolved(let result) = lookupState, result.isThirdPartyCloaking {
+            return TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+        }
+        return nil
+    }
+
+    var body: some View {
+        InspectorSectionCard(
+            title: "DNS & CNAME Cloaking Check",
+            systemImage: "arrow.triangle.branch",
+            tint: cardTint,
+            helpTitle: "Opt-In CNAME Cloaking Check",
+            helpMessage: "First-party subdomains (e.g., s-cdn.example.com) can silently point to third-party tracking or anti-fraud providers via DNS CNAME records. Torwächter never contacts external DNS automatically — this check runs only when you click Resolve CNAME."
+        ) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(cleanHost ?? host)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Text("OPT-IN")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(TorwaechterTheme.subtleTint(for: colorScheme), in: Capsule())
+                    }
+                    Text("No automatic DNS lookups are performed while recording or viewing.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    triggerLookup()
+                } label: {
+                    if case .resolving = lookupState {
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Resolving…")
+                        }
+                    } else {
+                        Label(
+                            lookupState == .idle ? "Resolve CNAME" : "Re-check",
+                            systemImage: "magnifyingglass"
+                        )
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(cleanHost == nil || lookupState == .resolving)
+                .help("Run a single read-only macOS DNS lookup (/usr/bin/dig) to check whether this host delegates to a third-party domain via CNAME.")
+            }
+
+            switch lookupState {
+            case .idle:
+                if cleanHost == nil {
+                    Text("CNAME lookup applies to domain hostnames (skipped for IP literals or loopback hosts).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            case .resolving:
+                EmptyView()
+            case .unavailable(let reason):
+                Label(reason, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .resolved(let result):
+                Rectangle()
+                    .fill(TorwaechterTheme.hairline(for: colorScheme))
+                    .frame(height: 1)
+
+                if result.cnameChain.isEmpty {
+                    Label("No CNAME alias observed (direct DNS record).", systemImage: "checkmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if !result.resolvedAddresses.isEmpty {
+                        LabeledRow("Resolved IP", value: result.resolvedAddresses.joined(separator: ", "), monospaced: true)
+                    }
+                } else {
+                    let amber = TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+                    let okColor = TorwaechterTheme.categoryColor("configuration", scheme: colorScheme)
+                    let statusColor = result.isThirdPartyCloaking ? amber : okColor
+
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: result.isThirdPartyCloaking ? "exclamationmark.triangle.fill" : "arrow.triangle.branch")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(statusColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                result.isThirdPartyCloaking
+                                    ? "Third-party CNAME delegation detected"
+                                    : "Same-domain CNAME alias"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(statusColor)
+
+                            if let targetDomain = result.targetDomain {
+                                Text(
+                                    result.isThirdPartyCloaking
+                                        ? "\(result.queriedDomain) → \(targetDomain) (different registrable domain — inspect for CNAME-cloaked third-party trackers or CDNs)."
+                                        : "Stays within \(result.queriedDomain)."
+                                )
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    // Ordered CNAME chain display
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("CNAME CHAIN")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .tracking(0.45)
+                            .foregroundStyle(.secondary)
+                        Text(([result.queriedHost] + result.cnameChain).joined(separator: " → "))
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                TorwaechterTheme.consoleBackground(for: colorScheme),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(statusColor.opacity(0.30), lineWidth: 1)
+                            )
+                    }
+
+                    if !result.resolvedAddresses.isEmpty {
+                        LabeledRow("Final IP", value: result.resolvedAddresses.joined(separator: ", "), monospaced: true)
+                    }
+                }
+            }
+        }
+        .onChange(of: host) { _, _ in
+            activeTask?.cancel()
+            activeTask = nil
+            lookupState = .idle
+        }
+        .onDisappear {
+            activeTask?.cancel()
+            activeTask = nil
+        }
+    }
+
+    private func triggerLookup() {
+        activeTask?.cancel()
+        lookupState = .resolving
+        let target = host
+        activeTask = Task {
+            let result = await CNAMEResolver.lookup(rawHost: target)
+            if !Task.isCancelled {
+                lookupState = result
             }
         }
     }

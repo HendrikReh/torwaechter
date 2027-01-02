@@ -2,6 +2,15 @@
 
 All notable changes to Torwächter are documented in this file.
 
+## [0.4.1] - 2027-01-02
+
+Tracker sensitive-context callouts, opt-in CNAME cloaking verification, and a deep-dive local OS & binary auditing guide pairing Torwächter with Hopper Reverse Toolkit.
+
+### Added
+- **Sensitive Context on Tracker Beacons (`sensitive_context_fields`):** `src/analysis.rs` now annotates `fingerprinting` and `telemetry` findings with `sensitive_context_fields` (field names only — never raw values) whenever query parameters carrying user/session context ride along on a tracker beacon: `t` (page/chat title), `u` (full URL), `rf` (HTTP referrer), `uu` (persistent user UUID), or `ui` (user/account ID). Displayed in **Detail Inspector → Overview** as a dedicated **Sensitive Context on Tracker Beacon** callout card.
+- **Opt-In DNS & CNAME Cloaking Check:** Added a **DNS & CNAME Cloaking Check** card inside **Detail Inspector → Trust**. Performs **zero automatic DNS lookups**; when the user clicks **Resolve CNAME**, runs a single read-only `/usr/bin/dig` query for the validated hostname, renders the ordered CNAME chain, and flags third-party CNAME delegation when the target belongs to a different registrable domain.
+- **Local OS & Binary Auditing Guide:** Added [docs/claude-code-audit-deep-dive.md](docs/claude-code-audit-deep-dive.md) and a **Going Beyond the Proxy** section in [docs/user-guide.md](docs/user-guide.md) and GitHub Pages showing how to pair Torwächter with macOS `eslogger`/`fs_usage` and [Hopper Reverse Toolkit](https://hendrikreh.github.io/hopper_reverse_toolkit/).
+
 ## [0.4.0] - 2027-01-02
 
 Adversarial offline detection upgrades (high-entropy opaque payloads, JSON body-key rules, host-agnostic cloaked-beacon heuristics) and explicit proxy/TLS scope honesty across the Setup Wizard and Inspector.

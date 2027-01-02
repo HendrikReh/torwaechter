@@ -198,6 +198,7 @@ struct Finding: Identifiable, Codable, Sendable, Equatable, Hashable {
     let confidence: String
     let missingFields: [String]?
     let additionalFields: [String]?
+    let sensitiveContextFields: [String]?
     let evidence: FindingEvidence?
 
     var id: String {
@@ -208,6 +209,25 @@ struct Finding: Identifiable, Codable, Sendable, Equatable, Hashable {
         case inference, category, confidence, evidence
         case missingFields = "missing_fields"
         case additionalFields = "additional_fields"
+        case sensitiveContextFields = "sensitive_context_fields"
+    }
+
+    init(
+        inference: String,
+        category: String,
+        confidence: String,
+        missingFields: [String]? = nil,
+        additionalFields: [String]? = nil,
+        sensitiveContextFields: [String]? = nil,
+        evidence: FindingEvidence? = nil
+    ) {
+        self.inference = inference
+        self.category = category
+        self.confidence = confidence
+        self.missingFields = missingFields
+        self.additionalFields = additionalFields
+        self.sensitiveContextFields = sensitiveContextFields
+        self.evidence = evidence
     }
 }
 

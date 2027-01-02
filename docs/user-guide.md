@@ -18,11 +18,11 @@ Torwächter binds strictly to IPv4 loopback (`127.0.0.1`). It never changes macO
 
 Prebuilt, Developer ID–signed and Apple-notarized builds for Apple Silicon macOS 15+ are published on [GitHub Releases](https://github.com/HendrikReh/torwaechter/releases/latest):
 
-1. Download `Torwaechter-v0.4.0-macos-arm64.zip` and `SHA256SUMS`.
+1. Download `Torwaechter-v0.4.1-macos-arm64.zip` and `SHA256SUMS`.
 2. Verify the download and signature before opening:
    ```sh
    shasum -a 256 -c SHA256SUMS --ignore-missing
-   ditto -x -k Torwaechter-v0.4.0-macos-arm64.zip /tmp/torwaechter-unpack
+   ditto -x -k Torwaechter-v0.4.1-macos-arm64.zip /tmp/torwaechter-unpack
    codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
    spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
    ```
@@ -207,7 +207,7 @@ Uses read-only macOS `libproc` inspection (without opening the SQLCipher databas
 torwaechter --db "$HOME/torwaechter.db" audit --session SESSION_ID [--rules custom-rules.json]
 ```
 
-Evaluates built-in rules (`src/rules.json`, plus any local `--rules` file supporting both query `fields` and JSON `body_fields` / `body_minimum`) and host-agnostic offline heuristics without contacting observed hosts. Returns aggregate `coverage`, `tls_failures`, `peer_closures`, `tunnel_resets`, match counts, and up to 1,000 findings. In addition to exact host rules, Torwächter flags high-entropy opaque outbound POST payloads (`opaque-payload`, recording scalar `entropy_bits` and `opaque_blob_bytes` without storing raw ciphertext), host-agnostic cloaked Sift-like or ≥15-parameter tracking beacons on rotated domains, and JSON-body device fingerprinting. For `fingerprinting` rules, findings report `additional_fields` and `missing_fields` relative to the 78-field reference baseline.
+Evaluates built-in rules (`src/rules.json`, plus any local `--rules` file supporting both query `fields` and JSON `body_fields` / `body_minimum`) and host-agnostic offline heuristics without contacting observed hosts. Returns aggregate `coverage`, `tls_failures`, `peer_closures`, `tunnel_resets`, match counts, and up to 1,000 findings. In addition to exact host rules, Torwächter flags high-entropy opaque outbound POST payloads (`opaque-payload`, recording scalar `entropy_bits` and `opaque_blob_bytes` without storing raw ciphertext), host-agnostic cloaked Sift-like or ≥15-parameter tracking beacons on rotated domains, sensitive context keys (`t`, `u`, `rf`, `uu`, `ui`) riding along on tracker beacons (`sensitive_context_fields`, key names only), and JSON-body device fingerprinting. For `fingerprinting` rules, findings report `additional_fields` and `missing_fields` relative to the 78-field reference baseline.
 
 ### Compare Two Sessions
 
@@ -286,9 +286,23 @@ torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 - **Sidebar Profiles & Unified Workspace:**
   - **Profiles:** Saved App Profiles appear in the left sidebar (safe click opens **Record / Edit Profile**, inline `▶` starts recording in 1 click, right-click offers **Start / Edit / Duplicate / Delete**) and in the Menu Bar **Record Profile** submenu.
   - **Overview:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, right-click **Add Host to Profile**), mirrored bidirectional timeline with clickable finding/error markers, live in-flight pill, 24-hour cert expiry warning, and privilege-free `libproc` **Bypass alert**.
-  - **Traffic & 4-Tab Syntax-Highlighted Detail Inspector:** Color-coded method, status family, and latency table paired with **Overview** (LLM Summary card with model/tokens/tools + expandable System Prompt & Conversation Turns preview, privacy inferences, 78-field Sift baseline grid, grouped fields), **Headers** (searchable Request/Response/Query tables with `[redacted]`/`[withheld]` pills and copy), **JSON** (Light/Dark JSON & SSE syntax highlighting with line numbers and search), and **Trust** (process attribution, verbatim TLS/tunnel failure evidence, directional byte bar).
+  - **Traffic & 4-Tab Syntax-Highlighted Detail Inspector:** Color-coded method, status family, and latency table paired with **Overview** (LLM Summary card with model/tokens/tools + expandable System Prompt & Conversation Turns preview, privacy inferences, dedicated **Sensitive Context on Tracker Beacon** callout for `t`/`u`/`rf`/`uu`/`ui`, 78-field Sift baseline grid, grouped fields), **Headers** (searchable Request/Response/Query tables with `[redacted]`/`[withheld]` pills and copy), **JSON** (Light/Dark JSON & SSE syntax highlighting with line numbers and search), and **Trust** (process attribution, verbatim TLS/tunnel failure evidence, opt-in **Resolve CNAME** third-party cloaking check with zero automatic DNS lookups, directional byte bar, and scope boundaries).
   - **Compare:** Side-by-side **Sessions (A vs B)** delta cards, host delta chart, and field-stability badges plus **Request Turn Diff** for inspecting prompt/tool growth between consecutive API turns.
   - **Audit & Export:** Integrated directly in the sidebar with two-step **1. Preview Sanitized → 2. Save Export…** and opt-in `--unredacted` export.
   - **Dual-Mode Colored Console Drawer (`⌘J`):** Resizable bottom drawer switching between **Scoped Terminal** (live 16/256/24-bit ANSI-colored PTY with search & plain copy) and **Live Traffic Log** (`tail -f`-style clickable color-coded stream with `All | Findings | Errors | API | Telemetry` filter pills).
   - **Session Management:** Right-click any session in the sidebar (or scope chip / `⋯` menu) to **Rename Session…** (persisted in SQLCipher), **Clear Label**, or **Delete Session…** (confirmation alert; blocked while actively recording).
 - **Optional Connection Monitor:** Integrated directly in the sidebar (and menu bar). Requires a signed, provisioned build with Apple Network Extension entitlements (included in notarized releases and auto-enabled by `scripts/package-local.sh` when `~/.config/torwaechter/release.env` is present) installed under `/Applications/` and explicitly approved in System Settings. Choosing an `.app` bundle automatically discovers and verifies nested helper binaries (such as Chrome and Electron helpers) and observes TCP and UDP/QUIC (`NEAppProxyUDPFlowHandling`) connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.
+
+---
+
+## Going Beyond the Proxy (Local OS & Binary Auditing)
+
+A network proxy observes wire traffic and socket metadata, but cannot observe local macOS queries before transmission (`sysctl`, IOKit, Keychain, filesystem scans) or read payloads encrypted at the application layer before TLS. When Torwächter surfaces an `opaque-payload` alert or a suspicious native helper, pair it with two complementary defensive layers on Apple Silicon macOS (without disabling SIP):
+
+1. **Bundle, Entitlements & Runtime OS Triage:**
+   - Check entitlements and imported native symbols with `codesign -d --entitlements -`, `otool -L`, and `nm -u` (looking for `sysctl`, `IORegistry`, `IOHID`, `SecItem`, `proc_list`, `getenv`), and inspect Electron `app.asar` / `.node` addons.
+   - Trace live child processes, file opens, and IOKit client opens on signed Hardened Runtime apps using Apple's built-in `sudo eslogger exec open iokit_open` and `sudo fs_usage -w -f filesys <PID>`.
+2. **Static Native ARM64/ARM64e Analysis with [Hopper Reverse Toolkit](https://hendrikreh.github.io/hopper_reverse_toolkit/):**
+   - Load native Mach-O binaries or `.node` addons into Hopper 6 and use **Explain This Branch**, **Explain This Call (`--compare-paths`)**, and **Explain This Memory** to trace proxy-evasion checks (`getenv("HTTP_PROXY")`), OS probe callers, and struct serialization before an `opaque-payload` upload — keeping verified byte-level reports across app releases in **Hopper Investigations**.
+
+For a complete step-by-step walkthrough, read [Deep Dive: Monitoring & Auditing Claude Code for Mac with Torwächter and Hopper Reverse Toolkit](claude-code-audit-deep-dive.md).

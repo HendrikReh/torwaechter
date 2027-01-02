@@ -45,11 +45,11 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="headline">
       <div>
-        <div class="meta"><a href="https://github.com/HendrikReh/torwaechter/releases/latest">Release v0.4.0</a> macOS 15+ · Signed &amp; Notarized App &amp; CLI</div>
+        <div class="meta"><a href="https://github.com/HendrikReh/torwaechter/releases/latest">Release v0.4.1</a> macOS 15+ · Signed &amp; Notarized App &amp; CLI</div>
         <h1 id="headline">See what an app<br> sends <span>on your<br> own terms.</span></h1>
         <p>Local, consent-based HTTP and HTTPS privacy auditing for any macOS app or CLI you control. Launches neutral on loopback, encrypts recordings with SQLCipher, and never alters system proxy or certificate trust settings.</p>
         <div class="actions">
-          <a class="button primary" href="https://github.com/HendrikReh/torwaechter/releases/latest">Download v0.4.0 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14"/></svg></a>
+          <a class="button primary" href="https://github.com/HendrikReh/torwaechter/releases/latest">Download v0.4.1 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14"/></svg></a>
           <a class="button" href="guide.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg> User guide</a>
         </div>
       </div>
@@ -159,7 +159,7 @@
         <section class="explore" id="view-inspector" data-label="4-tab inspector" aria-labelledby="inspector-heading">
           <div>
             <h3 id="inspector-heading">LLM summary, 78-field baseline &amp; syntax-highlighted JSON</h3>
-            <p>The 4-tab right inspector combines <strong>Overview</strong> (LLM model/token/tool summary with expandable system prompt &amp; turn previews, host-agnostic fingerprinting &amp; high-entropy <code>opaque-payload</code> findings with Shannon entropy pills, and the 78-field Sift baseline grid), searchable <strong>Headers</strong>, Xcode-calibrated <strong>JSON</strong> syntax highlighting with line numbers and search, and <strong>Trust</strong> scope-boundary diagnostics.</p>
+            <p>The 4-tab right inspector combines <strong>Overview</strong> (LLM model/token/tool summary with expandable system prompt &amp; turn previews, host-agnostic fingerprinting &amp; high-entropy <code>opaque-payload</code> findings with Shannon entropy pills, a dedicated <strong>Sensitive Context on Tracker Beacon</strong> callout for <code>t</code>/<code>u</code>/<code>rf</code>/<code>uu</code>/<code>ui</code>, and the 78-field Sift baseline grid), searchable <strong>Headers</strong>, Xcode-calibrated <strong>JSON</strong> syntax highlighting with line numbers and search, and <strong>Trust</strong> diagnostics with an opt-in <strong>Resolve CNAME</strong> third-party cloaking check.</p>
             <p><code>[redacted]</code> and <code>[withheld]</code> sentinel pills make capture policy boundaries unmistakable. <a href="guide.html#audit">How auditing works</a></p>
           </div>
           <figure>
@@ -212,15 +212,15 @@
     <section class="wrap quick" id="start" aria-labelledby="quick-heading">
       <div>
         <h2 id="quick-heading">Install or build on macOS</h2>
-        <p>Download the signed and Apple-notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest">Torwächter 0.4.0 app</a> for Apple Silicon macOS 15+, verify its checksum and signature, and move <code>Torwaechter.app</code> to <code>/Applications/</code>.</p>
+        <p>Download the signed and Apple-notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest">Torwächter 0.4.1 app</a> for Apple Silicon macOS 15+, verify its checksum and signature, and move <code>Torwaechter.app</code> to <code>/Applications/</code>.</p>
         <p>Or build from source with Xcode, CMake, Python 3, and a stable <a href="https://rustup.rs">Rust</a> toolchain. Point one consenting test client at <code>http://127.0.0.1:8877</code>, then press <strong>Ctrl-C</strong> (or click <strong>Stop</strong>) to drain and flush SQLCipher cleanly.</p>
-        <p><a href="guide.html">Open the full user guide</a></p>
+        <p><a href="guide.html">Open the full user guide</a> · <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/claude-code-audit-deep-dive.md">Deep dive: Torwächter + Hopper Reverse Toolkit</a></p>
       </div>
       <div class="terminal">
         <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
         <pre><code># Verify the notarized macOS release archive
 shasum -a 256 -c SHA256SUMS --ignore-missing
-ditto -x -k Torwaechter-v0.4.0-macos-arm64.zip /tmp/torwaechter-unpack
+ditto -x -k Torwaechter-v0.4.1-macos-arm64.zip /tmp/torwaechter-unpack
 spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
 
 # Or build &amp; run from source
@@ -233,10 +233,11 @@ cargo build --locked &amp;&amp; swift run Torwaechter</code></pre>
     <section id="docs" class="wrap docs" aria-labelledby="docs-heading">
       <h2 id="docs-heading">Documentation</h2>
       <div class="links">
-        <a href="https://github.com/HendrikReh/torwaechter/releases/latest">Latest release (v0.4.0)</a>
+        <a href="https://github.com/HendrikReh/torwaechter/releases/latest">Latest release (v0.4.1)</a>
         <a href="https://github.com/HendrikReh/torwaechter/blob/master/CHANGELOG.md">Changelog</a>
         <a href="guide.html">User guide (web)</a>
         <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/user-guide.md">User guide (Markdown)</a>
+        <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/claude-code-audit-deep-dive.md">Deep dive: Claude Code + Hopper</a>
         <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/developer-guide.md">Developer guide</a>
         <a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/testing-guide.md">Testing guide</a>
         <a href="https://github.com/HendrikReh/torwaechter/blob/master/ARCHITECTURE.md">Architecture</a>

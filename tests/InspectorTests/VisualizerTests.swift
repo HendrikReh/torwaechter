@@ -1429,3 +1429,132 @@ enum SyntheticFixtures {
         #expect((trustRep?.pixelsWide ?? 0) >= 460)
     }
 }
+
+@Test func cnameResolverValidationAndThirdPartyCloakingDetection() {
+    #expect(CNAMEResolver.normalizedHostname(from: "S-CDN.Anthropic.com:443") == "s-cdn.anthropic.com")
+    #expect(CNAMEResolver.normalizedHostname(from: "example.com.") == "example.com")
+    #expect(CNAMEResolver.normalizedHostname(from: "127.0.0.1:8877") == nil)
+    #expect(CNAMEResolver.normalizedHostname(from: "[::1]:8877") == nil)
+    #expect(CNAMEResolver.normalizedHostname(from: "localhost") == nil)
+    #expect(CNAMEResolver.normalizedHostname(from: "-x.example.com") == nil)
+    #expect(CNAMEResolver.normalizedHostname(from: "bad host;rm -rf /") == nil)
+
+    // Third-party CNAME cloaking (e.g. first-party subdomain -> external tracker CDN)
+    let cloakedDig = """
+    s-cdn.anthropic.com.    300    IN    CNAME    b-0.hexagon-cdn.com.
+    b-0.hexagon-cdn.com.    60     IN    A        203.0.113.10
+    """
+    let cloaked = CNAMEResolver.parseDigAnswer(cloakedDig, queriedHost: "s-cdn.anthropic.com")
+    #expect(cloaked.cnameChain == ["b-0.hexagon-cdn.com"])
+    #expect(cloaked.resolvedAddresses == ["203.0.113.10"])
+    #expect(cloaked.queriedDomain == "anthropic.com")
+    #expect(cloaked.targetDomain == "hexagon-cdn.com")
+    #expect(cloaked.isThirdPartyCloaking == true)
+
+    // Same-domain CNAME (multi-label public suffix)
+    let sameDomainDig = """
+    www.example.co.uk.      300    IN    CNAME    edge.example.co.uk.
+    edge.example.co.uk.     60     IN    A        198.51.100.7
+    """
+    let sameDomain = CNAMEResolver.parseDigAnswer(sameDomainDig, queriedHost: "www.example.co.uk")
+    #expect(sameDomain.cnameChain == ["edge.example.co.uk"])
+    #expect(sameDomain.queriedDomain == "example.co.uk")
+    #expect(sameDomain.targetDomain == "example.co.uk")
+    #expect(sameDomain.isThirdPartyCloaking == false)
+
+    // Direct A record with no CNAME
+    let directDig = """
+    api.anthropic.com.      60     IN    A        192.0.2.42
+    """
+    let direct = CNAMEResolver.parseDigAnswer(directDig, queriedHost: "api.anthropic.com")
+    #expect(direct.cnameChain.isEmpty)
+    #expect(direct.resolvedAddresses == ["192.0.2.42"])
+    #expect(direct.isThirdPartyCloaking == false)
+}
+
+@Test func sensitiveTrackerContextDecodesAndExtractsOnlyOnTrackerFindings() throws {
+    let beaconLine = #"""
+    {"session":"s-ctx","time":1735640030000,"host":"s-cdn.anthropic.com","method":"GET","path":"/images/612820.gif","scheme":"https","protocol":"HTTP/1.1","status":200,"duration_ms":42,"coverage":"inspected","query":[["cf","1"],["fvch","2"],["t","Quarterly Roadmap"],["u","[redacted]"],["uu","user-42"]],"request":{"bytes":180,"headers":[],"body":null,"state":"empty"},"response":{"bytes":43,"headers":[],"body":null,"state":"empty"},"findings":[{"inference":"Sift fingerprint beacon","category":"fingerprinting","confidence":"high","sensitive_context_fields":["t","u","uu"],"evidence":{"host":"s-cdn.anthropic.com","method":"GET","path":"/images/612820.gif","fields":["cf","fvch","t","u","uu"],"status":200,"coverage":"inspected"}}]}
+    """#
+    let rows = try Row.decode(Data((beaconLine + "\n").utf8))
+    let row = try #require(rows.first)
+    #expect(row.findings.first?.sensitiveContextFields == ["t", "u", "uu"])
+
+    let ctx = DetailFieldExtractor.sensitiveTrackerContext(for: row)
+    #expect(ctx.map(\.key) == ["t", "u", "uu"])
+    #expect(ctx.first(where: { $0.key == "t" })?.status == .retained)
+    #expect(ctx.first(where: { $0.key == "u" })?.status == .redacted)
+
+    // Non-tracker API route with t/u query parameters must not show sensitive tracker context.
+    let apiRow = Row(
+        id: "api-1",
+        session: "s-ctx",
+        host: "api.anthropic.com",
+        method: "POST",
+        path: "/v1/messages",
+        coverage: "inspected",
+        details: "{}",
+        status: 200,
+        duration: 100,
+        query: [
+            KeyValuePair(id: "q-1", key: "t", value: "1"),
+            KeyValuePair(id: "q-2", key: "u", value: "2")
+        ],
+        findings: [
+            Finding(inference: "Anthropic Messages API", category: "api", confidence: "route-only")
+        ]
+    )
+    #expect(DetailFieldExtractor.sensitiveTrackerContext(for: apiRow).isEmpty)
+}
+
+@MainActor @Test func detailInspectorSensitiveTrackerContextAndCNAMECheckRender() {
+    let row = Row(
+        id: "tracker-ctx-1",
+        session: "s-ctx",
+        time: 1_735_640_030_000,
+        host: "s-cdn.anthropic.com",
+        method: "GET",
+        path: "/images/612820.gif",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: #"{"host":"s-cdn.anthropic.com","method":"GET","path":"/images/612820.gif","status":200}"#,
+        status: 200,
+        duration: 42,
+        query: [
+            KeyValuePair(id: "q-t", key: "t", value: "Architecture Review"),
+            KeyValuePair(id: "q-u", key: "u", value: "[redacted]"),
+            KeyValuePair(id: "q-uu", key: "uu", value: "usr-9f2a")
+        ],
+        findings: [
+            Finding(
+                inference: "Sift fingerprint beacon",
+                category: "fingerprinting",
+                confidence: "high",
+                missingFields: ["je"],
+                additionalFields: [],
+                sensitiveContextFields: ["t", "u", "uu"]
+            )
+        ]
+    )
+
+    let model = Recorder()
+    model.rows = [row]
+    model.selected = row.id
+
+    let overviewRep = renderOffscreen(
+        DetailInspector(model: model, initialTab: .overview).frame(width: 460, height: 760),
+        size: CGSize(width: 460, height: 760),
+        colorScheme: .dark
+    )
+    #expect(overviewRep != nil)
+    #expect((overviewRep?.pixelsWide ?? 0) >= 460)
+
+    let trustRep = renderOffscreen(
+        DetailInspector(model: model, initialTab: .connection).frame(width: 460, height: 760),
+        size: CGSize(width: 460, height: 760),
+        colorScheme: .light
+    )
+    #expect(trustRep != nil)
+    #expect((trustRep?.pixelsWide ?? 0) >= 460)
+}

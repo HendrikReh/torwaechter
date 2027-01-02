@@ -13,6 +13,19 @@ use std::sync::LazyLock;
 const MAX_BODY_KEY_DEPTH: usize = 16;
 const MAX_BODY_KEYS: usize = 2048;
 
+/// Query parameter keys that carry sensitive user/session context (chat/page title,
+/// full URL, HTTP referrer, or persistent user identifiers) when observed on a
+/// fingerprinting or telemetry tracking beacon.
+const SENSITIVE_TRACKER_CONTEXT_KEYS: &[&str] = &["rf", "t", "u", "ui", "uu"];
+
+fn sensitive_tracker_context_fields(query_keys: &BTreeSet<&str>) -> Vec<&'static str> {
+    SENSITIVE_TRACKER_CONTEXT_KEYS
+        .iter()
+        .copied()
+        .filter(|k| query_keys.contains(*k))
+        .collect()
+}
+
 const DEVICE_FINGERPRINT_KEYS: &[&str] = &[
     "device_check_token",
     "tpm_public_key",
@@ -265,6 +278,12 @@ pub fn findings_with_extra(r: &Exchange, rules: &[Rule], extra: &[Rule]) -> Vec<
                 json!(query_keys.difference(baseline).collect::<Vec<_>>());
             result["missing_fields"] = json!(baseline.difference(&query_keys).collect::<Vec<_>>());
         }
+        if matches!(rule.category.as_str(), "fingerprinting" | "telemetry") {
+            let sensitive_ctx = sensitive_tracker_context_fields(&query_keys);
+            if !sensitive_ctx.is_empty() {
+                result["sensitive_context_fields"] = json!(sensitive_ctx);
+            }
+        }
         out.push(result);
     }
 
@@ -309,7 +328,7 @@ pub fn findings_with_extra(r: &Exchange, rules: &[Rule], extra: &[Rule]) -> Vec<
         if distinctive_matches >= 5 {
             let baseline = &*BASELINE_KEYS;
             matched_categories.insert("fingerprinting".into());
-            out.push(json!({
+            let mut finding = json!({
                 "inference": "Possible cloaked fingerprinting beacon (Sift-like signature)",
                 "category": "fingerprinting",
                 "confidence": "heuristic",
@@ -323,10 +342,15 @@ pub fn findings_with_extra(r: &Exchange, rules: &[Rule], extra: &[Rule]) -> Vec<
                     "status": r.status,
                     "coverage": r.coverage,
                 }
-            }));
+            });
+            let sensitive_ctx = sensitive_tracker_context_fields(&query_keys);
+            if !sensitive_ctx.is_empty() {
+                finding["sensitive_context_fields"] = json!(sensitive_ctx);
+            }
+            out.push(finding);
         } else if r.method == "GET" && query_keys.len() >= 15 && is_tracking_beacon_path(&r.path) {
             matched_categories.insert("fingerprinting".into());
-            out.push(json!({
+            let mut finding = json!({
                 "inference": "High-cardinality tracking beacon (≥15 query parameters)",
                 "category": "fingerprinting",
                 "confidence": "heuristic",
@@ -338,7 +362,12 @@ pub fn findings_with_extra(r: &Exchange, rules: &[Rule], extra: &[Rule]) -> Vec<
                     "status": r.status,
                     "coverage": r.coverage,
                 }
-            }));
+            });
+            let sensitive_ctx = sensitive_tracker_context_fields(&query_keys);
+            if !sensitive_ctx.is_empty() {
+                finding["sensitive_context_fields"] = json!(sensitive_ctx);
+            }
+            out.push(finding);
         }
     }
 
@@ -943,5 +972,68 @@ mod tests {
         assert!(scope.contains("application-layer encryption"));
         assert!(scope.contains("proxy-aware suppression"));
         Ok(())
+    }
+
+    #[test]
+    fn tracker_beacon_flags_sensitive_context_fields_without_leaking_values() {
+        let p = Policy {
+            profile: Profile::Audit,
+            redaction: true,
+            ..Default::default()
+        };
+        let mut sift = Exchange {
+            method: "GET".into(),
+            host: "s-cdn.anthropic.com:443".into(),
+            coverage: "inspected".into(),
+            ..Default::default()
+        };
+        p.target(
+            &"/images/612820.gif?cf=1&fvch=2&t=Secret%20Chat%20Title&u=https%3A%2F%2Fclaude.ai%2Fchat%2Fabc&rf=https%3A%2F%2Fclaude.ai%2F&uu=user-uuid-99&ui=acct-42"
+                .parse()
+                .unwrap(),
+            &mut sift,
+        );
+        let hits = findings(&sift, &BUILTIN);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0]["sensitive_context_fields"],
+            json!(["rf", "t", "u", "ui", "uu"])
+        );
+        assert!(!hits[0].to_string().contains("Secret"));
+        assert!(!hits[0].to_string().contains("user-uuid-99"));
+
+        // Cloaked high-cardinality beacon with sensitive context also reports them.
+        let mut query: Vec<(String, String)> = (0..15)
+            .map(|i| (format!("p{i}"), format!("v{i}")))
+            .collect();
+        query.push(("t".into(), "Private Workspace".into()));
+        query.push(("ui".into(), "usr_123".into()));
+        let pixel = Exchange {
+            method: "GET".into(),
+            host: "cloaked.example.invalid:443".into(),
+            path: "/beacon".into(),
+            coverage: "inspected".into(),
+            query,
+            ..Default::default()
+        };
+        let pixel_hits = findings(&pixel, &BUILTIN);
+        assert_eq!(pixel_hits.len(), 1);
+        assert_eq!(
+            pixel_hits[0]["sensitive_context_fields"],
+            json!(["t", "ui"])
+        );
+
+        // Non-tracker API route carrying t/u parameters must not trigger sensitive_context_fields.
+        let api = Exchange {
+            method: "POST".into(),
+            host: "api.anthropic.com:443".into(),
+            path: "/v1/messages".into(),
+            coverage: "inspected".into(),
+            query: vec![("t".into(), "1".into()), ("u".into(), "2".into())],
+            ..Default::default()
+        };
+        let api_hits = findings(&api, &BUILTIN);
+        assert_eq!(api_hits.len(), 1);
+        assert!(api_hits[0].get("sensitive_context_fields").is_none());
     }
 }

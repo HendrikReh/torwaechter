@@ -56,6 +56,7 @@
           <li><a href="#export">Export, import &amp; plugins</a></li>
           <li><a href="#storage">Encryption &amp; retention</a></li>
           <li><a href="#inspector">Native inspector &amp; monitor</a></li>
+          <li><a href="#beyond-proxy">Beyond the proxy</a></li>
           <li><a href="#developers">Developers &amp; testers</a></li>
           <li><a href="#limits">Operational limits</a></li>
         </ol>
@@ -69,11 +70,11 @@
 
       <section id="install">
         <h2>Download or build on macOS</h2>
-        <p>For Apple Silicon macOS 15+, download the signed and notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest"><code>Torwaechter-v0.4.0-macos-arm64.zip</code></a> and <code>SHA256SUMS</code>, verify the checksum and Apple notarization, and move <code>Torwaechter.app</code> into <code>/Applications/</code>:</p>
+        <p>For Apple Silicon macOS 15+, download the signed and notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest"><code>Torwaechter-v0.4.1-macos-arm64.zip</code></a> and <code>SHA256SUMS</code>, verify the checksum and Apple notarization, and move <code>Torwaechter.app</code> into <code>/Applications/</code>:</p>
         <div class="terminal">
           <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
           <pre><code>shasum -a 256 -c SHA256SUMS --ignore-missing
-ditto -x -k Torwaechter-v0.4.0-macos-arm64.zip /tmp/torwaechter-unpack
+ditto -x -k Torwaechter-v0.4.1-macos-arm64.zip /tmp/torwaechter-unpack
 codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
 spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app</code></pre>
         </div>
@@ -227,11 +228,21 @@ torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID</code></pre>
         <ul>
           <li><strong>App Profiles &amp; Universal 5-Step Setup Wizard:</strong> Click <strong>Set Up New App…</strong> (or <strong>Setup Wizard</strong> in the toolbar) to configure any <strong>macOS Application (<code>.app</code>)</strong>, <strong>CLI Tool or Command</strong>, or <strong>Generic Local Proxy</strong> — or pick an optional <strong>Starter Template</strong> (<strong>Claude Code CLI — Complete Privacy Audit</strong>, <strong>Claude Code CLI — Quick API</strong> via <code>--reverse-upstream</code>, or <strong>Claude for Mac</strong>). Read-only preflight detects Electron/Chromium apps &amp; running state, CLI paths, port availability, and <code>iTerm2</code> / <code>Terminal.app</code>; custom targets default to <strong>Safe Discovery Mode</strong> (zero certs). Saved profiles appear in the sidebar <strong>Profiles</strong> section (safe click to edit, inline <code>▶</code> to record) and in the Menu Bar <strong>Record Profile</strong> submenu.</li>
           <li><strong>Overview:</strong> Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, right-click <strong>Add Host to Profile</strong>), mirrored bidirectional timeline with clickable finding and error markers, live in-flight pill, 24-hour cert expiry warning, and privilege-free <code>libproc</code> <strong>Bypass alert</strong>.</li>
-          <li><strong>Traffic &amp; 4-Tab Syntax-Highlighted Inspector:</strong> Color-coded method, status family, and latency table paired with <strong>Overview</strong> (LLM Summary card with expandable system prompt &amp; turns + 78-field Sift baseline grid), searchable <strong>Headers</strong>, Xcode-calibrated <strong>JSON</strong> syntax highlighting with line numbers &amp; search, and <strong>Trust</strong> diagnostics.</li>
+          <li><strong>Traffic &amp; 4-Tab Syntax-Highlighted Inspector:</strong> Color-coded method, status family, and latency table paired with <strong>Overview</strong> (LLM Summary card with expandable system prompt &amp; turns, dedicated <strong>Sensitive Context on Tracker Beacon</strong> callout for <code>t</code>/<code>u</code>/<code>rf</code>/<code>uu</code>/<code>ui</code>, high-entropy <code>opaque-payload</code> pills, and 78-field Sift baseline grid), searchable <strong>Headers</strong>, Xcode-calibrated <strong>JSON</strong> syntax highlighting with line numbers &amp; search, and <strong>Trust</strong> diagnostics with an opt-in <strong>Resolve CNAME</strong> third-party cloaking check.</li>
           <li><strong>Compare &amp; Audit/Export:</strong> Session A vs. B deltas, <strong>Request Turn Diff</strong>, SQLCipher session renaming &amp; deletion (right-click in sidebar), and integrated two-step <strong>Preview Sanitized → Save Export…</strong>.</li>
           <li><strong>Dual-Mode Colored Console Drawer (<code>⌘J</code>):</strong> Resizable bottom drawer switching between <strong>Scoped Terminal</strong> (live 16/256/24-bit ANSI-colored PTY with search) and <strong>Live Traffic Log</strong> (clickable color-coded stream with category filter pills).</li>
         </ul>
         <p>Select <strong>Connection Monitor</strong> in the sidebar (or menu bar) for the optional Network Extension included in the notarized app bundle (requires installation under <code>/Applications/</code> and explicit approval in System Settings). Selecting a signed app automatically discovers nested helper binaries (such as Chrome and Electron helpers) and observes TCP and UDP/QUIC connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.</p>
+      </section>
+
+      <section id="beyond-proxy">
+        <h2>Going beyond the proxy (local OS &amp; binary auditing)</h2>
+        <p>A loopback proxy proves what crosses the wire, but cannot observe local macOS queries before transmission (<code>sysctl</code>, IOKit, Keychain, filesystem probes) or decrypt application-layer encrypted payloads. Pair Torwächter with two complementary macOS-native layers (SIP intact):</p>
+        <ul>
+          <li><strong>Local runtime OS events:</strong> Check entitlements and imports with <code>codesign -d --entitlements -</code>, <code>otool -L</code>, and <code>nm -u</code>, and trace live child processes, file opens, and IOKit clients on signed Hardened Runtime apps with <code>sudo eslogger exec open iokit_open</code> and <code>sudo fs_usage -w -f filesys &lt;PID&gt;</code>.</li>
+          <li><strong>Static native ARM64/ARM64e analysis:</strong> Load native Mach-O binaries or <code>.node</code> addons into Hopper 6 with <a href="https://hendrikreh.github.io/hopper_reverse_toolkit/">Hopper Reverse Toolkit</a> (<code>Explain This Branch</code>, <code>Explain This Call --compare-paths</code>, <code>Explain This Memory</code>) to verify proxy-evasion branches, OS probe callers, and struct serialization with byte-level citations in <strong>Hopper Investigations</strong>.</li>
+        </ul>
+        <p><a href="https://github.com/HendrikReh/torwaechter/blob/master/docs/claude-code-audit-deep-dive.md">Read the full Claude Code + Torwächter + Hopper Reverse Toolkit deep dive</a>.</p>
       </section>
 
       <section id="developers">
