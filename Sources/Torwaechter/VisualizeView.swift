@@ -230,6 +230,8 @@ struct VisualizeView: View {
                         if let direct = model.directSockets {
                             DirectSocketBanner(summary: direct)
                         }
+
+                        ProxyScopeLimitsFooter()
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -326,6 +328,9 @@ struct VisualizeView: View {
                             )
                         }
                     )
+
+                    // Tasteful Scope Limits Honesty Footer
+                    ProxyScopeLimitsFooter()
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -795,6 +800,46 @@ private struct DirectPortChip: View {
                 Capsule().strokeBorder(TorwaechterTheme.badgeStroke(tint, scheme: colorScheme), lineWidth: 0.75)
             )
             .foregroundStyle(tint)
+    }
+}
+
+private struct ProxyScopeLimitsFooter: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("Scope Limits")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text("·")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+            Text("Explicit proxy observes HTTP/HTTPS & socket metadata only; absence of captured traffic does not prove absence of collection.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            HelpPopoverButton(
+                title: "Proxy Visibility & Scope Limits",
+                message: "Explicit proxies observe network-layer HTTP/HTTPS traffic and socket metadata only. They cannot decrypt application-layer encrypted payloads (e.g., native telemetry modules) or trace local OS syscalls, and proxy-aware modules may suppress traffic when HTTP_PROXY or --proxy-server is detected.",
+                tip: "Absence of captured traffic does not prove absence of collection. Pair proxy audits with the Direct Socket bypass indicator and inspect high-entropy opaque payloads.",
+                width: 340
+            )
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(
+            TorwaechterTheme.subtleTint(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 0.75)
+        )
     }
 }
 

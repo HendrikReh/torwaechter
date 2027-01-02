@@ -76,6 +76,12 @@ struct Reports: View {
                     Text("Generate session evidence reports, compare destination diffs, and export sanitized artifacts safely.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                    Label(
+                        "Scope boundary: Exported audits cover proxy-observed traffic only and cannot rule out proxy-evading or app-layer encrypted collection.",
+                        systemImage: "info.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 if !sessions.isEmpty {

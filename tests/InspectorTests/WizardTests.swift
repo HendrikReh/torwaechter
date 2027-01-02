@@ -595,6 +595,169 @@ import Testing
     }
 }
 
+@MainActor @Test func wizardElectronCaveatAndReverseProxyWarningRenderInLightAndDarkModes() throws {
+    _ = NSApplication.shared
+
+    let screenshotDir = ProcessInfo.processInfo.environment["TORWAECHTER_WIZARD_SCREENSHOT_DIR"]
+    let tempDir = FileManager.default.temporaryDirectory
+        .appending(path: "torwaechter-wiz-honesty-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let samplePreflight = WizardPreflightReport(
+        claudeCLIPath: "/Users/developer/.local/bin/claude",
+        claudeAppPath: "/Applications/Claude.app",
+        isClaudeAppRunning: false,
+        checkedPort: 8877,
+        isPortAvailable: true,
+        suggestedPort: 8877,
+        isITermInstalled: true,
+        isTerminalAppInstalled: true,
+        hasEmbeddedNetworkExtension: false,
+        checkedAt: Date()
+    )
+
+    let electronInspection = TargetInspectionResult(
+        runtimeKind: .electron,
+        exists: true,
+        resolvedPath: "/Applications/Claude.app",
+        bundleIdentifier: "com.anthropic.claudefordesktop",
+        displayName: "Claude",
+        isCurrentlyRunning: false,
+        suggestedElectronProxyFlag: true,
+        suggestedCertMode: .leaf,
+        summaryNote: "Detected Electron/Chromium app (Claude). Recommends --proxy-server and Direct Leaf (--leaf-out) certificate mode."
+    )
+
+    let modes: [(name: String, appearance: NSAppearance.Name, mode: AppearanceMode)] = [
+        ("light", .aqua, .light),
+        ("dark", .darkAqua, .dark)
+    ]
+
+    for (modeName, appearanceName, appearanceMode) in modes {
+        let store = AppProfileStore(fileURL: tempDir.appending(path: "profiles-\(modeName).json"))
+
+        // Step 2: Electron target showing Chromium/Keychain Trust Caveat
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .preflight,
+                initialTargetSelection: .starterTemplate(.claudeDesktop),
+                initialPreflightReport: samplePreflight,
+                initialTargetInspection: electronInspection,
+                autoStartOnStep5: false
+            )
+            let savePath: String? = (modeName == "dark")
+                ? screenshotDir.map { "\($0)/wizard-electron-caveat-dark.png" }
+                : nil
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: savePath
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+
+        // Step 3: Quick API Reverse Proxy showing Sidecar-Blindness Warning + Switch button
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .capture,
+                initialTargetSelection: .starterTemplate(.claudeCodeQuickAPI),
+                initialCapturePreset: .privacyAudit,
+                autoStartOnStep5: false
+            )
+            let savePath: String? = (modeName == "dark")
+                ? screenshotDir.map { "\($0)/wizard-reverse-warning-dark.png" }
+                : nil
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: savePath
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+
+        // Step 1: Quick API template selection showing Reverse Proxy scope warning
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .target,
+                initialTargetSelection: .starterTemplate(.claudeCodeQuickAPI),
+                autoStartOnStep5: false
+            )
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: nil
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+
+        // Step 4: Consent & Save with Electron target + inspected hosts (shows Keychain caveat)
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .consent,
+                initialTargetSelection: .starterTemplate(.claudeDesktop),
+                initialTargetInspection: electronInspection,
+                autoStartOnStep5: false
+            )
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: nil
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+
+        // Step 4: Consent & Save with Quick API Reverse Proxy (shows Sidecar-Blindness warning)
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .consent,
+                initialTargetSelection: .starterTemplate(.claudeCodeQuickAPI),
+                autoStartOnStep5: false
+            )
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: nil
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+    }
+}
+
 @MainActor
 private func renderOffscreen<V: View>(
     view: V,

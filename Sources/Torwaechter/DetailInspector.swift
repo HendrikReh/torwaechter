@@ -832,7 +832,7 @@ private struct OverviewTabView: View {
                                 ForEach(row.findings) { finding in
                                     HStack(alignment: .top, spacing: 8) {
                                         CategoryBadge(category: finding.category)
-                                        VStack(alignment: .leading, spacing: 3) {
+                                        VStack(alignment: .leading, spacing: 4) {
                                             Text(finding.inference)
                                                 .font(.callout.weight(.medium))
                                             HStack(spacing: 5) {
@@ -848,6 +848,55 @@ private struct OverviewTabView: View {
                                                     .foregroundStyle(.secondary)
                                             }
                                             .help("Rule match strength (high/medium/low/route-only) based on host, path, and observed field evidence.")
+
+                                            if let evidence = finding.evidence,
+                                               evidence.entropyBits != nil || evidence.opaqueBlobBytes != nil {
+                                                let pillAccent = TorwaechterTheme.categoryColor(finding.category, scheme: colorScheme)
+                                                FlowChipLayout(spacing: 6) {
+                                                    if let entropy = evidence.entropyBits {
+                                                        HStack(spacing: 4) {
+                                                            Image(systemName: "waveform.path.ecg")
+                                                                .font(.system(size: 9, weight: .semibold))
+                                                            Text(String(format: "Entropy: %.2f bits/B", entropy))
+                                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                                .monospacedDigit()
+                                                        }
+                                                        .foregroundStyle(pillAccent)
+                                                        .padding(.horizontal, 7)
+                                                        .padding(.vertical, 2.5)
+                                                        .background(TorwaechterTheme.badgeFill(pillAccent, scheme: colorScheme), in: Capsule())
+                                                        .overlay(
+                                                            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(pillAccent, scheme: colorScheme), lineWidth: 0.75)
+                                                        )
+                                                        .help("Shannon entropy in bits per byte (max 8.0). High values indicate encrypted, compressed, or obfuscated payloads.")
+                                                    }
+                                                    if let blobBytes = evidence.opaqueBlobBytes {
+                                                        HStack(spacing: 4) {
+                                                            Image(systemName: "lock.doc.fill")
+                                                                .font(.system(size: 9, weight: .semibold))
+                                                            Text("Opaque blob: \(ByteFormatter.format(blobBytes))")
+                                                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                                .monospacedDigit()
+                                                        }
+                                                        .foregroundStyle(pillAccent)
+                                                        .padding(.horizontal, 7)
+                                                        .padding(.vertical, 2.5)
+                                                        .background(TorwaechterTheme.badgeFill(pillAccent, scheme: colorScheme), in: Capsule())
+                                                        .overlay(
+                                                            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(pillAccent, scheme: colorScheme), lineWidth: 0.75)
+                                                        )
+                                                        .help("Size of the high-entropy or unparseable binary/encoded payload segment observed in this exchange.")
+                                                    }
+                                                }
+                                                .padding(.top, 1)
+                                            }
+
+                                            if finding.category == "opaque-payload" {
+                                                Text(TrafficCategory.explanation(for: "opaque-payload"))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
                                         }
                                         Spacer(minLength: 0)
                                     }
@@ -2322,8 +2371,50 @@ private struct ConnectionTrustTabView: View {
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                 }
+
+                // Visibility & Scope Boundary Card
+                InspectorSectionCard(
+                    title: "Visibility & Scope Boundary",
+                    systemImage: "eye.trianglebadge.exclamationmark"
+                ) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        scopeBoundaryRow(
+                            icon: "checkmark.circle.fill",
+                            color: TorwaechterTheme.methodColor("POST", scheme: colorScheme),
+                            heading: "What TLS inspection proves",
+                            detail: "Hosts, methods, paths, headers, query keys, and policy-allowed plaintext bodies routed through this loopback proxy, plus verbatim TLS and socket errors."
+                        )
+                        Rectangle()
+                            .fill(TorwaechterTheme.hairline(for: colorScheme))
+                            .frame(height: 1)
+                            .opacity(0.5)
+                        scopeBoundaryRow(
+                            icon: "exclamationmark.triangle.fill",
+                            color: TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme),
+                            heading: "What it cannot prove",
+                            detail: "Cannot decrypt application-layer encrypted payloads (e.g., native telemetry blobs), trace local OS syscalls, or detect traffic suppressed by proxy-aware modules when HTTP_PROXY / --proxy-server is present. Absence of captured traffic does not prove absence of collection."
+                        )
+                    }
+                }
             }
             .padding(12)
+        }
+    }
+
+    private func scopeBoundaryRow(icon: String, color: Color, heading: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(color)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(heading)
+                    .font(.caption.weight(.semibold))
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

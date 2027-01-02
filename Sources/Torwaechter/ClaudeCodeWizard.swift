@@ -557,6 +557,13 @@ struct AppSetupWizardSheet: View {
         preflightReport?.isITermInstalled ?? ScopedLauncher.isITermInstalled()
     }
 
+    private func isElectronTarget(inspection: TargetInspectionResult? = nil) -> Bool {
+        let effectiveInspection = inspection ?? targetInspection
+        return effectiveInspection?.runtimeKind == .electron
+            || targetSelection == .starterTemplate(.claudeDesktop)
+            || appendElectronProxyFlag
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             wizardHeader
@@ -815,6 +822,10 @@ struct AppSetupWizardSheet: View {
                         starterTemplateCard(template)
                     }
                 }
+
+                if targetSelection == .starterTemplate(.claudeCodeQuickAPI) {
+                    ReverseProxyScopeWarningBanner(upstream: reverseUpstreamInput)
+                }
             }
         }
     }
@@ -1057,7 +1068,7 @@ struct AppSetupWizardSheet: View {
             pathOrCommand: activeTargetPath
         )
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Live Environment Preflight")
@@ -1085,6 +1096,10 @@ struct AppSetupWizardSheet: View {
                 networkExtensionPreflightRow(report: report)
             }
             .torwaechterCard(cornerRadius: 12, padding: 0)
+
+            if isElectronTarget(inspection: inspection) {
+                ElectronTrustCaveatBanner()
+            }
 
             if inspection.runtimeKind == .electron && inspection.isCurrentlyRunning {
                 electronSingleInstanceAdvisory(appName: inspection.displayName)
@@ -1364,7 +1379,7 @@ struct AppSetupWizardSheet: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 9)
     }
 
     // MARK: - Step 3: Capture Policy & Hosts
@@ -1377,6 +1392,19 @@ struct AppSetupWizardSheet: View {
                 Text("Start in Safe Discovery Mode with zero certificates, or opt specific hostnames into ephemeral HTTPS inspection.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+
+            if proxyMode == .reverse {
+                ReverseProxyScopeWarningBanner(
+                    upstream: reverseUpstreamInput,
+                    onSwitchToForwardProxy: {
+                        if targetSelection == .starterTemplate(.claudeCodeQuickAPI) {
+                            selectStarterTemplate(.claudeCodeAudit)
+                        } else {
+                            proxyMode = .forward
+                        }
+                    }
+                )
             }
 
             VStack(spacing: 8) {
@@ -1616,6 +1644,12 @@ struct AppSetupWizardSheet: View {
                 )
             }
             .torwaechterCard(cornerRadius: 11, padding: 10)
+
+            if proxyMode == .reverse {
+                ReverseProxyScopeWarningBanner(upstream: reverseUpstreamInput)
+            } else if isElectronTarget() && !config.effectiveHosts.isEmpty {
+                ElectronTrustCaveatBanner()
+            }
 
             // Save as Reusable App Profile Card
             VStack(alignment: .leading, spacing: 8) {
@@ -2230,5 +2264,130 @@ struct AppSetupWizardSheet: View {
             isPresented = false
             model.runInScopedTerminal()
         }
+    }
+}
+
+// MARK: - Honesty & Scope Advisory Banners
+
+struct ElectronTrustCaveatBanner: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var accent: Color {
+        colorScheme == .dark
+            ? Color(red: 0.62, green: 0.68, blue: 1.00)
+            : Color(red: 0.25, green: 0.32, blue: 0.78)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            Image(systemName: "key.viewfinder")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(accent)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Text("Chromium / Electron Keychain Trust Caveat")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 4)
+                    Text("macOS SecTrust")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(TorwaechterTheme.badgeFill(accent, scheme: colorScheme), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 0.75)
+                        )
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    caveatBullet(
+                        "NODE_EXTRA_CA_CERTS applies only to Electron's Node.js main process."
+                    )
+                    caveatBullet(
+                        "Chromium's renderer & network service validates TLS via macOS SecTrust (Keychain) and ignores NODE_EXTRA_CA_CERTS."
+                    )
+                    caveatBullet(
+                        "Because Torwächter never installs Keychain roots or disables certificate checks, Chromium HTTPS stays in Safe Discovery Mode (opaque tunnels, zero certs) unless you manually grant temporary SSL trust to the 24-hour --leaf-out PEM in Keychain Access and remove it when finished."
+                    )
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(tint: accent, cornerRadius: 11, padding: 11)
+    }
+
+    private func caveatBullet(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("•")
+                .font(.caption.bold())
+                .foregroundStyle(accent)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct ReverseProxyScopeWarningBanner: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var upstream: String = "https://api.anthropic.com"
+    var onSwitchToForwardProxy: (() -> Void)? = nil
+
+    private var accent: Color {
+        TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+    }
+
+    private var displayUpstream: String {
+        let trimmed = upstream.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "api.anthropic.com" }
+        if let host = URL(string: trimmed)?.host, !host.isEmpty {
+            return host
+        }
+        return trimmed
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(accent)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    Text("API-Only Scope — Sidecar Blindness")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 4)
+                    Text("Reverse Proxy")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(TorwaechterTheme.badgeFill(accent, scheme: colorScheme), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 0.75)
+                        )
+                }
+
+                Text("Reverse-proxy mode (ANTHROPIC_BASE_URL) only observes traffic sent to the configured upstream (\(displayUpstream)). Sidecar hosts — including Sift (s-cdn), Statsig, Sentry, Segment, and external MCP/web calls — bypass reverse-proxy mode completely.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let onSwitchToForwardProxy {
+                    Button(action: onSwitchToForwardProxy) {
+                        Label("Switch to Forward Proxy (Full Audit)", systemImage: "shield.lefthalf.filled")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(tint: accent, cornerRadius: 11, padding: 11)
     }
 }

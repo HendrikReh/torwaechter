@@ -217,6 +217,10 @@ enum TorwaechterTheme {
             return isDark
                 ? Color(red: 0.99, green: 0.65, blue: 0.26)
                 : Color(red: 0.78, green: 0.36, blue: 0.02)
+        case "opaque-payload":
+            return isDark
+                ? Color(red: 0.99, green: 0.48, blue: 0.68)
+                : Color(red: 0.78, green: 0.14, blue: 0.44)
         case "telemetry":
             return isDark
                 ? Color(red: 0.77, green: 0.56, blue: 0.99)

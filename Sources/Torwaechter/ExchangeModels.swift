@@ -162,6 +162,34 @@ struct FindingEvidence: Codable, Sendable, Equatable, Hashable {
     let fields: [String]?
     let status: Int?
     let coverage: String?
+    let entropyBits: Double?
+    let opaqueBlobBytes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case host, method, path, fields, status, coverage
+        case entropyBits = "entropy_bits"
+        case opaqueBlobBytes = "opaque_blob_bytes"
+    }
+
+    init(
+        host: String? = nil,
+        method: String? = nil,
+        path: String? = nil,
+        fields: [String]? = nil,
+        status: Int? = nil,
+        coverage: String? = nil,
+        entropyBits: Double? = nil,
+        opaqueBlobBytes: Int? = nil
+    ) {
+        self.host = host
+        self.method = method
+        self.path = path
+        self.fields = fields
+        self.status = status
+        self.coverage = coverage
+        self.entropyBits = entropyBits
+        self.opaqueBlobBytes = opaqueBlobBytes
+    }
 }
 
 struct Finding: Identifiable, Codable, Sendable, Equatable, Hashable {
@@ -233,6 +261,7 @@ enum VisibilityTier: String, Sendable, CaseIterable {
 enum TrafficCategory {
     static let priorityOrder = [
         "fingerprinting",
+        "opaque-payload",
         "telemetry",
         "error-reporting",
         "sdk",
@@ -248,6 +277,7 @@ enum TrafficCategory {
     static func title(for category: String) -> String {
         switch category {
         case "fingerprinting": "Fingerprinting"
+        case "opaque-payload": "Opaque Payload"
         case "telemetry": "Telemetry"
         case "error-reporting": "Error Reporting"
         case "sdk": "SDK"
@@ -260,6 +290,7 @@ enum TrafficCategory {
     static func color(for category: String) -> Color {
         switch category {
         case "fingerprinting": .orange
+        case "opaque-payload": .pink
         case "telemetry": .purple
         case "error-reporting": .red
         case "sdk": .indigo
@@ -272,6 +303,7 @@ enum TrafficCategory {
     static func icon(for category: String) -> String {
         switch category {
         case "fingerprinting": "hand.raised.fingers.spread"
+        case "opaque-payload": "lock.doc.fill"
         case "telemetry": "chart.line.uptrend.xyaxis"
         case "error-reporting": "exclamationmark.triangle"
         case "sdk": "shippingbox"
@@ -285,6 +317,8 @@ enum TrafficCategory {
         switch category {
         case "fingerprinting":
             "Collects device, browser, or environment signals that can identify this Mac."
+        case "opaque-payload":
+            "High-entropy or opaque outbound payload — may contain application-layer encrypted telemetry that a TLS proxy cannot read."
         case "telemetry":
             "Usage analytics, metrics, or event tracking."
         case "error-reporting":

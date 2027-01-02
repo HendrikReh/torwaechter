@@ -1321,3 +1321,111 @@ enum SyntheticFixtures {
     )
     #expect(trustRep != nil)
 }
+
+@Test func opaquePayloadCategoryAndFindingEvidenceDecoding() throws {
+    // "opaque-payload" must sit immediately after "fingerprinting" in priorityOrder.
+    let fpIdx = try #require(TrafficCategory.priorityOrder.firstIndex(of: "fingerprinting"))
+    let opaqueIdx = try #require(TrafficCategory.priorityOrder.firstIndex(of: "opaque-payload"))
+    #expect(opaqueIdx == fpIdx + 1)
+    #expect(TrafficCategory.priority(of: "opaque-payload") == fpIdx + 1)
+    #expect(TrafficCategory.title(for: "opaque-payload") == "Opaque Payload")
+    #expect(TrafficCategory.icon(for: "opaque-payload") == "lock.doc.fill")
+    #expect(TrafficCategory.explanation(for: "opaque-payload").contains("application-layer encrypted"))
+    #expect(TorwaechterTheme.categoryColor("opaque-payload", scheme: .dark) != TorwaechterTheme.categoryColor("other", scheme: .dark))
+    #expect(TorwaechterTheme.categoryColor("opaque-payload", scheme: .light) != TorwaechterTheme.categoryColor("other", scheme: .light))
+
+    // Backward-compatible decoding when entropy_bits and opaque_blob_bytes are omitted.
+    let legacyJSON = #"{"host":"api.anthropic.com","method":"POST","path":"/v1/messages","fields":["model"],"status":200,"coverage":"inspected"}"#
+    let legacyEvidence = try JSONDecoder().decode(FindingEvidence.self, from: Data(legacyJSON.utf8))
+    #expect(legacyEvidence.host == "api.anthropic.com")
+    #expect(legacyEvidence.entropyBits == nil)
+    #expect(legacyEvidence.opaqueBlobBytes == nil)
+
+    // Full decoding with entropy_bits and opaque_blob_bytes via Row.decode.
+    let opaqueLine = #"""
+    {"session":"s-opaque","time":1735640020000,"host":"telemetry.example.com","method":"POST","path":"/v2/ingest","scheme":"https","protocol":"HTTP/2","status":202,"duration_ms":92,"coverage":"inspected","client":{"app":"DesktopApp","process":"DesktopApp Helper","pid":51200},"query":[],"request":{"bytes":4300,"headers":[["content-type","application/octet-stream"]],"body":null,"state":"binary"},"response":{"bytes":64,"headers":[],"body":null,"state":"empty"},"findings":[{"inference":"High-entropy opaque outbound blob (possible app-layer encrypted telemetry)","category":"opaque-payload","confidence":"high","evidence":{"host":"telemetry.example.com","method":"POST","path":"/v2/ingest","status":202,"coverage":"inspected","entropy_bits":7.92,"opaque_blob_bytes":4300}}]}
+    """#
+    let rows = try Row.decode(Data((opaqueLine + "\n").utf8))
+    let row = try #require(rows.first)
+    #expect(row.primaryCategory == "opaque-payload")
+    let finding = try #require(row.findings.first)
+    #expect(finding.category == "opaque-payload")
+    #expect(finding.evidence?.entropyBits == 7.92)
+    #expect(finding.evidence?.opaqueBlobBytes == 4300)
+}
+
+@MainActor @Test func detailInspectorOpaquePayloadRendersInLightAndDarkModes() throws {
+    let opaqueRow = Row(
+        id: "opaque-payload-1",
+        session: "sess-2026-opaque-audit",
+        time: 1_735_640_020_000,
+        host: "telemetry.example.com",
+        method: "POST",
+        path: "/v2/events/ingest",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: #"{"coverage":"inspected","duration_ms":92,"host":"telemetry.example.com","method":"POST","path":"/v2/events/ingest","status":202}"#,
+        status: 202,
+        duration: 92,
+        client: ClientInfo(app: "ElectronApp", process: "ElectronApp Helper (Renderer)", pid: 51204),
+        requestBytes: 4300,
+        responseBytes: 64,
+        requestState: "binary-opaque",
+        responseState: "empty",
+        requestHeaders: [
+            KeyValuePair(id: "oh-1", key: "content-type", value: "application/octet-stream"),
+            KeyValuePair(id: "oh-2", key: "x-payload-encoding", value: "sealed-v2"),
+            KeyValuePair(id: "oh-3", key: "authorization", value: "[redacted]")
+        ],
+        responseHeaders: [
+            KeyValuePair(id: "orh-1", key: "content-length", value: "0")
+        ],
+        findings: [
+            Finding(
+                inference: "High-entropy opaque outbound blob (possible app-layer encrypted telemetry)",
+                category: "opaque-payload",
+                confidence: "high",
+                missingFields: nil,
+                additionalFields: nil,
+                evidence: FindingEvidence(
+                    host: "telemetry.example.com",
+                    method: "POST",
+                    path: "/v2/events/ingest",
+                    fields: nil,
+                    status: 202,
+                    coverage: "inspected",
+                    entropyBits: 7.92,
+                    opaqueBlobBytes: 4300
+                )
+            )
+        ]
+    )
+
+    let model = Recorder()
+    model.rows = [opaqueRow]
+    model.selected = opaqueRow.id
+
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderOffscreen(
+            DetailInspector(model: model, initialTab: .overview).frame(width: 460, height: 680),
+            size: CGSize(width: 460, height: 680),
+            colorScheme: scheme,
+            snapshotFilename: "inspector-opaque-payload-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 460)
+    }
+
+    // Also verify Connection & Trust tab renders with Visibility & Scope Boundary card
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let trustRep = renderOffscreen(
+            DetailInspector(model: model, initialTab: .connection).frame(width: 460, height: 760),
+            size: CGSize(width: 460, height: 760),
+            colorScheme: scheme
+        )
+        #expect(trustRep != nil)
+        #expect((trustRep?.pixelsWide ?? 0) >= 460)
+    }
+}
