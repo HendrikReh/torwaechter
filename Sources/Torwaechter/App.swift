@@ -246,7 +246,7 @@ struct Dashboard: View {
                 ForEach(model.allApps) { app in
                     SidebarRowButton(
                         title: app.app,
-                        systemImage: app.app == "Claude Code" ? "terminal" : "app.fill",
+                        systemImage: app.app == "Claude Code" ? "terminal" : "macwindow",
                         selected: model.selectedApp == app.app,
                         trailingText: ByteFormatter.format(app.totalBytes),
                         findingCount: app.findings
@@ -1293,12 +1293,12 @@ struct ExchangesTableView: View {
                 TableColumn("Method") { r in
                     ProMethodPill(method: r.method)
                 }
-                .width(min: 58, ideal: 64, max: 72)
+                .width(min: 54, ideal: 60, max: 68)
 
                 TableColumn("App") { r in
                     if let app = r.client?.app, !app.isEmpty {
                         HStack(spacing: 4) {
-                            Image(systemName: app == "Claude Code" ? "terminal" : "app.fill")
+                            Image(systemName: app == "Claude Code" ? "terminal" : "macwindow")
                                 .font(.system(size: 9))
                                 .foregroundStyle(.secondary)
                             Text(app)
@@ -1317,7 +1317,7 @@ struct ExchangesTableView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .width(min: 76, ideal: 94, max: 112)
+                .width(min: 68, ideal: 82, max: 104)
 
                 TableColumn("Destination") { r in
                     VStack(alignment: .leading, spacing: 2.5) {
@@ -1346,7 +1346,7 @@ struct ExchangesTableView: View {
                             .truncationMode(.middle)
                     }
                 }
-                .width(min: 180, ideal: 225)
+                .width(min: 155, ideal: 192)
 
                 TableColumn("↑ / ↓") { r in
                     HStack(spacing: 3) {
@@ -1360,18 +1360,18 @@ struct ExchangesTableView: View {
                     .lineLimit(1)
                     .help("Outbound request bytes / Inbound response bytes")
                 }
-                .width(min: 98, ideal: 112, max: 132)
+                .width(min: 92, ideal: 102, max: 124)
 
                 TableColumn("Status") { r in
                     ProStatusBadge(status: r.status, tier: r.visibilityTier)
                         .help(r.status == 0 ? r.visibilityTier.explanation : "HTTP status \(r.status)")
                 }
-                .width(min: 48, ideal: 52, max: 62)
+                .width(min: 44, ideal: 48, max: 58)
 
                 TableColumn("Time") { r in
                     ProLatencyBadge(ms: r.duration)
                 }
-                .width(min: 58, ideal: 64, max: 72)
+                .width(min: 52, ideal: 58, max: 66)
             }
         }
     }
