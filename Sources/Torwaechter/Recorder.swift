@@ -64,8 +64,12 @@ struct SessionMetadataRecord: Codable, Sendable, Equatable {
     @Published var reverseUpstream = "https://api.anthropic.com"
     @Published var certMode: CertMode = .ca
     @Published var tunnelWithoutUA = ""
-    @Published var selectedPreset: LaunchPresetKind = .claudeDesktop
+    @Published var selectedPreset: LaunchPresetKind = .custom
     @Published var customTargetPath = ""
+    @Published var savedProfiles: [AppProfile] = []
+    @Published var activeProfileID: UUID? = nil
+    @Published var targetKind: AppTargetKind = .genericProxy
+    @Published var appendElectronProxyFlag: Bool = false
     @Published var selected: String?
     @Published var session: String?
     @Published var saved = UserDefaults.standard.stringArray(forKey: "filters") ?? []
@@ -76,6 +80,7 @@ struct SessionMetadataRecord: Codable, Sendable, Equatable {
     }
 
     let terminal = ScopedTerminalSession()
+    private let profileStore: AppProfileStore
     private var child: Process?
     private var reading = false
     private var lastQueryKey: String?
@@ -87,11 +92,22 @@ struct SessionMetadataRecord: Codable, Sendable, Equatable {
     private var socketWatchTask: Task<Void, Never>?
     private var knownSessions: Set<String> = []
 
+    init(profileStore: AppProfileStore = AppProfileStore()) {
+        self.profileStore = profileStore
+        self.savedProfiles = Self.sortedProfiles(profileStore.load())
+    }
+
+    var activeProfile: AppProfile? {
+        guard let activeProfileID else { return nil }
+        return savedProfiles.first { $0.id == activeProfileID }
+    }
+
     func toggleAppearance(current: ColorScheme) {
         appearance = appearance.toggled(from: current)
     }
 
     func applyPreset(_ preset: LaunchPresetKind) {
+        activeProfileID = nil
         selectedPreset = preset
         let config = preset.defaults
         appLabel = config.appLabel
@@ -99,8 +115,154 @@ struct SessionMetadataRecord: Codable, Sendable, Equatable {
         hosts = config.hosts
         certMode = config.certMode
         tunnelWithoutUA = config.tunnelWithoutUA
-        if preset == .claudeDesktop {
+        switch preset {
+        case .claudeDesktop:
             proxyMode = .forward
+            targetKind = .macOSApp
+            customTargetPath = "/Applications/Claude.app"
+            appendElectronProxyFlag = true
+        case .claudeCode:
+            targetKind = .cliCommand
+            customTargetPath = "claude"
+            appendElectronProxyFlag = false
+        case .custom:
+            targetKind = .genericProxy
+            appendElectronProxyFlag = false
+        }
+    }
+
+    // MARK: - App Profile Management
+
+    func applyAppProfile(_ profile: AppProfile) {
+        activeProfileID = profile.id
+        appLabel = profile.name
+        targetKind = profile.targetKind
+        customTargetPath = profile.targetPath
+        appendElectronProxyFlag = profile.appendElectronProxyFlag
+        proxyMode = profile.proxyMode
+        reverseUpstream = profile.reverseUpstream
+        hosts = profile.hosts
+        certMode = profile.certMode
+        tunnelWithoutUA = profile.tunnelWithoutUA
+        self.profile = profile.captureProfile
+        redactionEnabled = profile.redactionEnabled
+        redactions = profile.extraRedactions
+        include = profile.customInclude
+        port = profile.port
+        selectedPreset = .custom
+    }
+
+    func currentSettingsAsProfile(id: UUID? = nil, name: String) -> AppProfile {
+        let existing = id.flatMap { targetID in savedProfiles.first { $0.id == targetID } }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = appLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = !trimmedName.isEmpty
+            ? trimmedName
+            : (!fallbackName.isEmpty ? fallbackName : "Untitled Profile")
+
+        return AppProfile(
+            id: id ?? UUID(),
+            name: resolvedName,
+            targetKind: targetKind,
+            targetPath: customTargetPath,
+            appendElectronProxyFlag: appendElectronProxyFlag,
+            proxyMode: proxyMode,
+            reverseUpstream: reverseUpstream,
+            hosts: hosts,
+            certMode: certMode,
+            tunnelWithoutUA: tunnelWithoutUA,
+            captureProfile: profile,
+            redactionEnabled: redactionEnabled,
+            extraRedactions: redactions,
+            customInclude: include,
+            port: port,
+            createdAt: existing?.createdAt ?? Date(),
+            lastUsedAt: existing?.lastUsedAt
+        )
+    }
+
+    @discardableResult
+    func saveAppProfile(_ profile: AppProfile) -> AppProfile {
+        if let idx = savedProfiles.firstIndex(where: { $0.id == profile.id }) {
+            savedProfiles[idx] = profile
+        } else {
+            savedProfiles.append(profile)
+        }
+        savedProfiles = Self.sortedProfiles(savedProfiles)
+        activeProfileID = profile.id
+        persistProfiles()
+        return profile
+    }
+
+    func deleteAppProfile(id: UUID) {
+        savedProfiles.removeAll { $0.id == id }
+        if activeProfileID == id {
+            activeProfileID = nil
+        }
+        persistProfiles()
+    }
+
+    @discardableResult
+    func duplicateAppProfile(id: UUID) -> AppProfile? {
+        guard let original = savedProfiles.first(where: { $0.id == id }) else { return nil }
+        var copy = original
+        copy.id = UUID()
+        copy.name = "\(original.name) Copy"
+        copy.createdAt = Date()
+        copy.lastUsedAt = nil
+        savedProfiles.append(copy)
+        savedProfiles = Self.sortedProfiles(savedProfiles)
+        persistProfiles()
+        return copy
+    }
+
+    func markProfileUsed(id: UUID) {
+        guard let idx = savedProfiles.firstIndex(where: { $0.id == id }) else { return }
+        savedProfiles[idx].lastUsedAt = Date()
+        savedProfiles = Self.sortedProfiles(savedProfiles)
+        persistProfiles()
+    }
+
+    @discardableResult
+    func addHost(_ host: String, toProfileID id: UUID) -> AppProfile? {
+        guard let normalized = AppProfile.normalizeHost(host),
+              let idx = savedProfiles.firstIndex(where: { $0.id == id }) else {
+            return nil
+        }
+        var updated = savedProfiles[idx]
+        var list = updated.hostList
+        if !list.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            list.append(normalized)
+            updated.hosts = list.joined(separator: ",")
+        }
+        savedProfiles[idx] = updated
+        persistProfiles()
+        if activeProfileID == id {
+            self.hosts = updated.hosts
+        }
+        return updated
+    }
+
+    private func persistProfiles() {
+        do {
+            try profileStore.save(savedProfiles)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private static func sortedProfiles(_ profiles: [AppProfile]) -> [AppProfile] {
+        profiles.sorted { lhs, rhs in
+            let lhsDate = lhs.lastUsedAt ?? lhs.createdAt
+            let rhsDate = rhs.lastUsedAt ?? rhs.createdAt
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if nameOrder != .orderedSame {
+                return nameOrder == .orderedAscending
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
         }
     }
 
@@ -140,9 +302,29 @@ struct SessionMetadataRecord: Codable, Sendable, Equatable {
     }
 
     var scopedLaunchCommand: String {
-        ScopedLauncher.launchCommand(
+        let effectiveCertPath = (proxyMode == .reverse || hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ? nil
+            : rootURL?.path
+        if activeProfileID != nil || targetKind != .genericProxy || selectedPreset == .custom {
+            let trimmedTarget = customTargetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveTargetKind: AppTargetKind
+            if targetKind == .genericProxy && !trimmedTarget.isEmpty {
+                effectiveTargetKind = trimmedTarget.hasSuffix(".app") ? .macOSApp : .cliCommand
+            } else {
+                effectiveTargetKind = targetKind
+            }
+            return AppProfile.buildScopedLaunchCommand(
+                port: port,
+                certPath: effectiveCertPath,
+                targetKind: effectiveTargetKind,
+                targetPath: customTargetPath,
+                appendElectronProxyFlag: appendElectronProxyFlag,
+                proxyMode: proxyMode
+            )
+        }
+        return ScopedLauncher.launchCommand(
             port: port,
-            certPath: proxyMode == .reverse || hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : rootURL?.path,
+            certPath: effectiveCertPath,
             certMode: certMode,
             preset: selectedPreset,
             customTarget: customTargetPath,
@@ -285,6 +467,9 @@ struct SessionMetadataRecord: Codable, Sendable, Equatable {
             self.error = ""
             try p.run()
             child = p
+            if let activeProfileID {
+                markProfileUsed(id: activeProfileID)
+            }
             startDirectSocketWatcher()
         } catch {
             clearPublicRoot()

@@ -441,7 +441,7 @@ enum SyntheticFixtures {
 
 @MainActor @Test func scopedLauncherPresetsAndCommandGeneration() {
     let model = Recorder()
-    #expect(model.selectedPreset == .claudeDesktop)
+    #expect(model.selectedPreset == .custom)
     #expect(LaunchPresetKind.claudeDesktop.title == "Claude for Mac")
     #expect(LaunchPresetKind.allCases.first == .claudeDesktop)
 
