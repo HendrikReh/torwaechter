@@ -137,17 +137,25 @@ pub fn normalize_host(raw: &str) -> String {
         .unwrap_or_else(|_| raw.to_ascii_lowercase())
 }
 
+pub const CATEGORY_PRIORITY: &[&str] = &[
+    "fingerprinting",
+    "opaque-payload",
+    "telemetry",
+    "error-reporting",
+    "sdk",
+    "configuration",
+    "api",
+    "other",
+];
+
 fn category_rank(category: &str) -> u8 {
-    match category {
-        "fingerprinting" => 7,
-        "telemetry" => 6,
-        "error-reporting" => 5,
-        "sdk" => 4,
-        "configuration" => 3,
-        "api" => 2,
-        "other" => 0,
-        _ => 1,
+    if category == "other" {
+        return 0;
     }
+    CATEGORY_PRIORITY
+        .iter()
+        .position(|&c| c == category)
+        .map_or(1, |idx| (CATEGORY_PRIORITY.len() - idx) as u8)
 }
 
 fn promote_category(current: &mut String, candidate: &str) {
@@ -238,10 +246,7 @@ pub fn report(
 
         let mut finding_count = 0u64;
         let mut record_category = String::from("other");
-        for f in analysis::findings(&r, &BUILTIN)
-            .into_iter()
-            .chain(analysis::findings(&r, &additional))
-        {
+        for f in analysis::findings_with_extra(&r, &BUILTIN, &additional) {
             finding_count += 1;
             if let Some(cat) = f["category"].as_str() {
                 promote_category(&mut record_category, cat);
@@ -584,6 +589,19 @@ mod tests {
 
     #[test]
     fn category_priority_order_matches_spec() {
+        assert_eq!(
+            CATEGORY_PRIORITY,
+            &[
+                "fingerprinting",
+                "opaque-payload",
+                "telemetry",
+                "error-reporting",
+                "sdk",
+                "configuration",
+                "api",
+                "other",
+            ]
+        );
         let mut cat = String::from("other");
         for next in [
             "api",
@@ -591,12 +609,14 @@ mod tests {
             "sdk",
             "error-reporting",
             "telemetry",
+            "opaque-payload",
             "fingerprinting",
         ] {
             promote_category(&mut cat, next);
             assert_eq!(cat, next);
         }
         // Lower priority never demotes
+        promote_category(&mut cat, "opaque-payload");
         promote_category(&mut cat, "telemetry");
         promote_category(&mut cat, "api");
         promote_category(&mut cat, "other");

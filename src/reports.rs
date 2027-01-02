@@ -491,12 +491,14 @@ fn har_respects_unredacted_toggle() {
             bytes: 18,
             body: Some(json!({"max_tokens": 512})),
             state: "json".into(),
+            ..Default::default()
         },
         response: Side {
             headers: vec![("content-type".into(), "application/json".into())],
             bytes: 11,
             body: Some(json!({"ok": true})),
             state: "json".into(),
+            ..Default::default()
         },
         ..Default::default()
     };
