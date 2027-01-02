@@ -403,3 +403,35 @@ import Testing
     )
     #expect(consoleRep != nil)
 }
+
+@MainActor @Test func recorderSessionDeletionGuardsActiveSessionAndCleansLocalState() async throws {
+    let model = try makeRichWorkspaceModel()
+    model.running = true
+    model.activeSessionID = "sess-2026-claude-a"
+    model.session = "sess-2026-claude-b"
+
+    // Active recording session cannot be deleted until stopped
+    #expect(model.isActiveRecordingSession("sess-2026-claude-a"))
+    #expect(!model.canDeleteSession("sess-2026-claude-a"))
+    #expect(model.canDeleteSession("sess-2026-claude-b"))
+    #expect(!model.canDeleteSession("   "))
+
+    await model.deleteSession("sess-2026-claude-a")
+    #expect(model.error.contains("Stop recording"))
+    #expect(model.rows.contains(where: { $0.session == "sess-2026-claude-a" }))
+
+    // Removing a non-active session clears its rows, scope, and selection cleanly
+    let rowFromB = try #require(model.rows.first(where: { $0.session == "sess-2026-claude-b" }))
+    model.selected = rowFromB.id
+    model.removeSessionFromLocalState("sess-2026-claude-b")
+    #expect(model.session == nil)
+    #expect(model.selected == nil)
+    #expect(!model.rows.contains(where: { $0.session == "sess-2026-claude-b" }))
+    #expect(model.rows.contains(where: { $0.session == "sess-2026-claude-a" }))
+    #expect(!model.sessions.contains("sess-2026-claude-b"))
+
+    // Once recording stops, the previously active session becomes deletable
+    model.stop()
+    #expect(!model.isActiveRecordingSession("sess-2026-claude-a"))
+    #expect(model.canDeleteSession("sess-2026-claude-a"))
+}

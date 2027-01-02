@@ -110,6 +110,7 @@ struct Dashboard: View {
     @State private var setup = false
     @State private var showWizard = false
     @State private var didCheckAutoWizard = false
+    @State private var sessionPendingDeletion: String?
     @State private var copiedCommand = false
     @State private var copyCommandResetTask: Task<Void, Never>?
 
@@ -170,6 +171,24 @@ struct Dashboard: View {
         }
         .sheet(isPresented: $setup) {
             RecordSetupSheet(model: model, isPresented: $setup)
+        }
+        .alert(
+            "Delete Session?",
+            isPresented: Binding(
+                get: { sessionPendingDeletion != nil },
+                set: { if !$0 { sessionPendingDeletion = nil } }
+            ),
+            presenting: sessionPendingDeletion
+        ) { sid in
+            Button("Delete Session", role: .destructive) {
+                sessionPendingDeletion = nil
+                Task { await model.deleteSession(sid) }
+            }
+            Button("Cancel", role: .cancel) {
+                sessionPendingDeletion = nil
+            }
+        } message: { sid in
+            Text("Permanently delete session “\(sid)” and all of its recorded exchanges and payloads from the local encrypted database? This cannot be undone.")
         }
         .onAppear {
             if model.requestClaudeWizard {
@@ -275,15 +294,28 @@ struct Dashboard: View {
                 }
 
                 ForEach(model.sessions, id: \.self) { s in
+                    let isActive = model.isActiveRecordingSession(s)
                     SidebarRowButton(
                         title: s,
-                        systemImage: "clock",
+                        systemImage: isActive ? "record.circle" : "clock",
                         selected: model.session == s,
-                        trailingText: nil,
+                        trailingText: isActive ? "Live" : nil,
                         findingCount: 0
                     ) {
                         model.session = (model.session == s) ? nil : s
                         Task { await model.reload(force: true) }
+                    }
+                    .help(isActive
+                          ? "Active recording session — stop recording before deleting"
+                          : "Click to filter by this session; right-click to delete")
+                    .contextMenu {
+                        Button("Delete Session…", systemImage: "trash", role: .destructive) {
+                            sessionPendingDeletion = s
+                        }
+                        .disabled(isActive)
+                        if isActive {
+                            Text("Stop recording before deleting this session")
+                        }
                     }
                 }
             } header: {
@@ -769,9 +801,16 @@ struct Dashboard: View {
                     }
                 }
                 if let sid = model.session {
+                    let isActive = model.isActiveRecordingSession(sid)
                     ActiveScopeChip(label: "Session: \(sid)") {
                         model.session = nil
                         Task { await model.reload(force: true) }
+                    }
+                    .contextMenu {
+                        Button("Delete Session…", systemImage: "trash", role: .destructive) {
+                            sessionPendingDeletion = sid
+                        }
+                        .disabled(isActive)
                     }
                 }
 
@@ -797,6 +836,13 @@ struct Dashboard: View {
                     }
                     Button(model.showInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing") {
                         model.showInspector.toggle()
+                    }
+                    if let sid = model.session {
+                        Divider()
+                        Button("Delete Selected Session…", systemImage: "trash", role: .destructive) {
+                            sessionPendingDeletion = sid
+                        }
+                        .disabled(model.isActiveRecordingSession(sid))
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")

@@ -508,4 +508,55 @@ import SwiftUI
         saved.removeAll { $0 == query }
         UserDefaults.standard.set(saved, forKey: "filters")
     }
+
+    func isActiveRecordingSession(_ sessionID: String) -> Bool {
+        running && activeSessionID == sessionID
+    }
+
+    func canDeleteSession(_ sessionID: String) -> Bool {
+        let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !isActiveRecordingSession(trimmed)
+    }
+
+    func removeSessionFromLocalState(_ sessionID: String) {
+        knownSessions.remove(sessionID)
+        if session == sessionID {
+            session = nil
+        }
+        if activeSessionID == sessionID {
+            activeSessionID = nil
+        }
+        rows.removeAll { $0.session == sessionID }
+        if let selectedID = selected, !rows.contains(where: { $0.id == selectedID }) {
+            selected = nil
+        }
+        lastQueryKey = nil
+        stats = StatsReport.synthesized(from: visibleRows)
+    }
+
+    func deleteSession(_ sessionID: String) async {
+        let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard canDeleteSession(trimmed) else {
+            self.error = "Stop recording before deleting the active session."
+            return
+        }
+        do {
+            let outputData = try await Task.detached {
+                try Engine.read(["delete", trimmed])
+            }.value
+            let summary = String(decoding: outputData, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            removeSessionFromLocalState(trimmed)
+            self.error = ""
+            if summary.isEmpty {
+                self.message = "Deleted session \(trimmed)"
+            } else {
+                self.message = "Deleted session \(trimmed) (\(summary))"
+            }
+            await reload(force: true)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }
