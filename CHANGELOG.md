@@ -2,6 +2,19 @@
 
 All notable changes to Torwächter are documented in this file.
 
+## [0.4.0] - 2027-01-02
+
+Adversarial offline detection upgrades (high-entropy opaque payloads, JSON body-key rules, host-agnostic cloaked-beacon heuristics) and explicit proxy/TLS scope honesty across the Setup Wizard and Inspector.
+
+### Added
+- **High-Entropy Opaque Payload Detection (`opaque-payload`):** Computes bounded Shannon entropy (`entropy_bits`, up to 64 KiB) and blob size (`opaque_blob_bytes`) as strictly non-sensitive scalar metadata for opaque outbound `POST`/`PUT`/`PATCH` binary bodies (≥256 B) and pre-redaction base64/hex JSON blobs (≥512 B) — surfacing possible application-layer encrypted telemetry uploads even under `Audit + redaction`, while excluding benign media/archive/multipart uploads. Displayed in the inspector with rose `Opaque Payload` category badges and `Entropy` / `Opaque blob` evidence pills.
+- **JSON Body-Key Rule Matching & Device Fingerprinting Heuristics:** Extended `src/analysis.rs` rules with optional `body_fields` and `body_minimum` matching flattened request JSON keys (preserved even under `Audit + redaction`), plus host-agnostic JSON-body device fingerprinting detection (`device_check_token`, `tpm_public_key`, `hardware_uuid`, `antivirus`, `proxy_config`, `keyboard_events`, `mouse_events`, etc.).
+- **Host-Agnostic Cloaked-Beacon Heuristics:** Detects ≥5 distinctive (`len >= 3`) Sift baseline keys on any rotated/unmapped domain (with full 78-field diff) and ≥15-parameter tracking pixel/beacon routes on any host, deduplicated cleanly against exact rules via `findings_with_extra`.
+- **Explicit Scope & Trust Honesty in macOS UI:**
+  - **Chromium / Electron Keychain Trust Caveat** in App Setup Wizard Steps 2 & 4 clarifying `NODE_EXTRA_CA_CERTS` (Node main process) vs. macOS `SecTrust` Keychain (Chromium renderer).
+  - **Quick API Mode Sidecar-Blindness Warning** in Steps 1, 3 & 4 clarifying that sidecar hosts bypass `ANTHROPIC_BASE_URL`, with one-click **Switch to Forward Proxy (Full Audit)**.
+  - **Visibility & Scope Boundary** notices in **Overview**, **Detail Inspector (Trust)**, **Audit & Export**, and CLI `audit` scope metadata documenting network-layer boundaries, application-layer encryption, and proxy-aware suppression.
+
 ## [0.3.0] - 2027-01-02
 
 Reimagined native macOS Pro workspace, ANSI & JSON syntax highlighting, persisted App Profiles, universal 5-step App Setup Wizard, and SQLCipher session management.

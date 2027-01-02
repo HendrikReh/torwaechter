@@ -2,7 +2,7 @@
 
 Local, consent-based HTTP and HTTPS privacy auditing for applications you control on macOS 15+. The Rust CLI binds strictly to IPv4 loopback (`127.0.0.1`). It never sets a system proxy or installs a trusted certificate.
 
-**Links:** [Website](https://hendrikreh.github.io/torwaechter/) · [Download v0.3.0 (macOS Apple Silicon)](https://github.com/HendrikReh/torwaechter/releases/latest) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
+**Links:** [Website](https://hendrikreh.github.io/torwaechter/) · [Download v0.4.0 (macOS Apple Silicon)](https://github.com/HendrikReh/torwaechter/releases/latest) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
 <p>
   <picture>
@@ -14,11 +14,11 @@ Local, consent-based HTTP and HTTPS privacy auditing for applications you contro
 
 ## Install on macOS (Apple Silicon)
 
-Download the signed and notarized `Torwaechter-v0.3.0-macos-arm64.zip` from the [latest release](https://github.com/HendrikReh/torwaechter/releases/latest), verify its checksum and Apple notarization, unpack the archive, and move `Torwaechter.app` into `/Applications/`:
+Download the signed and notarized `Torwaechter-v0.4.0-macos-arm64.zip` from the [latest release](https://github.com/HendrikReh/torwaechter/releases/latest), verify its checksum and Apple notarization, unpack the archive, and move `Torwaechter.app` into `/Applications/`:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-ditto -x -k Torwaechter-v0.3.0-macos-arm64.zip /tmp/torwaechter-unpack
+ditto -x -k Torwaechter-v0.4.0-macos-arm64.zip /tmp/torwaechter-unpack
 codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
 spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
 ```
@@ -115,7 +115,7 @@ Connections continue through macOS unchanged. The provider observes both TCP and
 
 ## Privacy evidence
 
-Run `torwaechter --db PATH audit --session SESSION_ID` for JSON evidence and coverage counts. Findings appear in the inspector and match `privacy.category == fingerprinting`. The built-in rules in [rules.json](src/rules.json) also serve as the format for extra local `--rules` files. Rules match exact hosts, methods, route prefixes, optional suffixes and field counts. A route is evidence of a request, not proof of vendor identity, intent, or delivery. The report retains up to 1,000 findings with an omitted count.
+Run `torwaechter --db PATH audit --session SESSION_ID` for JSON evidence and coverage counts. Findings appear in the inspector and match `privacy.category == fingerprinting` or `privacy.category == opaque-payload`. The built-in rules in [rules.json](src/rules.json) also serve as the format for extra local `--rules` files (supporting query `fields` as well as JSON `body_fields` / `body_minimum`). Alongside exact route rules, offline heuristics flag high-entropy opaque outbound POST payloads (possible app-layer encrypted telemetry, using scalar Shannon entropy without storing raw ciphertext), host-agnostic cloaked Sift-like or ≥15-parameter tracking beacons on rotated domains, and JSON-body device fingerprinting. A route or heuristic match is evidence of a request, not proof of vendor identity, intent, or delivery. The report retains up to 1,000 findings with an omitted count.
 
 The [published Claude Desktop investigation](https://unbiasedbob.com/anthropic-fingerprinting/) supplies the baseline field names. Tests generate fictional values for all 78 fields and one new field. They do not contact any vendor. For an optional live comparison, initiate a separate session in a client you control, stop it, then run `python3 scripts/validate-session.py SESSION_ID --version APP_VERSION --db PATH`. Record the proxy configuration and client build alongside the result. A connection outside the proxy, a failed handshake or an untriggered collector cannot establish absence of collection.
 

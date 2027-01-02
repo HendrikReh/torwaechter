@@ -18,11 +18,11 @@ Torwächter binds strictly to IPv4 loopback (`127.0.0.1`). It never changes macO
 
 Prebuilt, Developer ID–signed and Apple-notarized builds for Apple Silicon macOS 15+ are published on [GitHub Releases](https://github.com/HendrikReh/torwaechter/releases/latest):
 
-1. Download `Torwaechter-v0.3.0-macos-arm64.zip` and `SHA256SUMS`.
+1. Download `Torwaechter-v0.4.0-macos-arm64.zip` and `SHA256SUMS`.
 2. Verify the download and signature before opening:
    ```sh
    shasum -a 256 -c SHA256SUMS --ignore-missing
-   ditto -x -k Torwaechter-v0.3.0-macos-arm64.zip /tmp/torwaechter-unpack
+   ditto -x -k Torwaechter-v0.4.0-macos-arm64.zip /tmp/torwaechter-unpack
    codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
    spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
    ```
@@ -207,7 +207,7 @@ Uses read-only macOS `libproc` inspection (without opening the SQLCipher databas
 torwaechter --db "$HOME/torwaechter.db" audit --session SESSION_ID [--rules custom-rules.json]
 ```
 
-Evaluates built-in rules (`src/rules.json`, plus any local `--rules` file) offline without contacting observed hosts. Returns aggregate `coverage`, `tls_failures`, `peer_closures`, `tunnel_resets`, match counts, and up to 1,000 findings. For `fingerprinting` rules, findings report `additional_fields` and `missing_fields` relative to the 78-field reference baseline.
+Evaluates built-in rules (`src/rules.json`, plus any local `--rules` file supporting both query `fields` and JSON `body_fields` / `body_minimum`) and host-agnostic offline heuristics without contacting observed hosts. Returns aggregate `coverage`, `tls_failures`, `peer_closures`, `tunnel_resets`, match counts, and up to 1,000 findings. In addition to exact host rules, Torwächter flags high-entropy opaque outbound POST payloads (`opaque-payload`, recording scalar `entropy_bits` and `opaque_blob_bytes` without storing raw ciphertext), host-agnostic cloaked Sift-like or ≥15-parameter tracking beacons on rotated domains, and JSON-body device fingerprinting. For `fingerprinting` rules, findings report `additional_fields` and `missing_fields` relative to the 78-field reference baseline.
 
 ### Compare Two Sessions
 

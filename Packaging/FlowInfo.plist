@@ -5,8 +5,8 @@
 <key>CFBundleIdentifier</key><string>de.hendrikreh.torwaechter.flow</string>
 <key>CFBundleName</key><string>Torwaechter Flow</string>
 <key>CFBundlePackageType</key><string>SYSX</string>
-<key>CFBundleVersion</key><string>3</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSSystemExtensionUsageDescription</key><string>Observe connection metadata for explicitly selected app builds on this Mac.</string>
 <key>NetworkExtension</key><dict>

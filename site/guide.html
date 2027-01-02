@@ -69,11 +69,11 @@
 
       <section id="install">
         <h2>Download or build on macOS</h2>
-        <p>For Apple Silicon macOS 15+, download the signed and notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest"><code>Torwaechter-v0.3.0-macos-arm64.zip</code></a> and <code>SHA256SUMS</code>, verify the checksum and Apple notarization, and move <code>Torwaechter.app</code> into <code>/Applications/</code>:</p>
+        <p>For Apple Silicon macOS 15+, download the signed and notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest"><code>Torwaechter-v0.4.0-macos-arm64.zip</code></a> and <code>SHA256SUMS</code>, verify the checksum and Apple notarization, and move <code>Torwaechter.app</code> into <code>/Applications/</code>:</p>
         <div class="terminal">
           <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
           <pre><code>shasum -a 256 -c SHA256SUMS --ignore-missing
-ditto -x -k Torwaechter-v0.3.0-macos-arm64.zip /tmp/torwaechter-unpack
+ditto -x -k Torwaechter-v0.4.0-macos-arm64.zip /tmp/torwaechter-unpack
 codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
 spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app</code></pre>
         </div>
