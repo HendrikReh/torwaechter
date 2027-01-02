@@ -1,11 +1,24 @@
 use crate::policy::Exchange;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub session: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub records: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_time: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_time: Option<i64>,
+}
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -132,7 +145,8 @@ impl Store {
 
             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, stamp INTEGER NOT NULL, data TEXT NOT NULL, size INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS by_session ON events(session,id);
-            CREATE INDEX IF NOT EXISTS by_time ON events(stamp);").context("cannot open encrypted recordings (check key)")?;
+            CREATE INDEX IF NOT EXISTS by_time ON events(stamp);
+            CREATE TABLE IF NOT EXISTS session_meta(session TEXT PRIMARY KEY, label TEXT NOT NULL, updated_at INTEGER NOT NULL);").context("cannot open encrypted recordings (check key)")?;
         let exists: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='event_search')",
             [],
@@ -211,11 +225,75 @@ impl Store {
             }
             tx.execute("DELETE FROM events WHERE id<=?", [last])?;
         }
+        tx.execute(
+            "DELETE FROM session_meta WHERE session NOT IN (SELECT DISTINCT session FROM events)",
+            [],
+        )?;
         tx.commit()?;
         Ok(n)
     }
     pub fn delete(&self, id: &str) -> Result<usize> {
-        Ok(self.0.execute("DELETE FROM events WHERE session=?", [id])?)
+        let tx = self.0.unchecked_transaction()?;
+        let removed = tx.execute("DELETE FROM events WHERE session=?", [id])?;
+        tx.execute("DELETE FROM session_meta WHERE session=?", [id])?;
+        tx.commit()?;
+        Ok(removed)
+    }
+    pub fn set_session_label(&self, session: &str, label: &str) -> Result<Option<String>> {
+        let clean_session = session.trim();
+        ensure!(!clean_session.is_empty(), "session id cannot be empty");
+        let clean_label: String = label
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
+        if clean_label.is_empty() {
+            self.0
+                .execute("DELETE FROM session_meta WHERE session=?", [clean_session])?;
+            return Ok(None);
+        }
+        self.0.execute(
+            "INSERT INTO session_meta(session,label,updated_at) VALUES(?,?,?)
+             ON CONFLICT(session) DO UPDATE SET label=excluded.label, updated_at=excluded.updated_at",
+            params![clean_session, clean_label, now()],
+        )?;
+        Ok(Some(clean_label))
+    }
+    pub fn sessions(&self) -> Result<Vec<SessionInfo>> {
+        let mut stmt = self.0.prepare(
+            "SELECT s.session, m.label, COALESCE(e.cnt, 0), e.first_time, e.last_time
+             FROM (
+                 SELECT DISTINCT session FROM events
+                 UNION
+                 SELECT session FROM session_meta
+             ) s
+             LEFT JOIN session_meta m ON m.session = s.session
+             LEFT JOIN (
+                 SELECT session, COUNT(*) AS cnt, MIN(stamp) AS first_time, MAX(stamp) AS last_time
+                 FROM events
+                 GROUP BY session
+             ) e ON e.session = s.session
+             ORDER BY COALESCE(e.last_time, m.updated_at, 0) DESC, s.session ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(SessionInfo {
+                session: row.get(0)?,
+                label: row.get(1)?,
+                records: row.get::<_, i64>(2)?.max(0) as usize,
+                first_time: row.get(3)?,
+                last_time: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
     }
     pub fn visit(
         &self,
@@ -355,6 +433,74 @@ mod tests {
             std::fs::metadata(&outside)?.permissions().mode() & 0o777,
             0o644
         );
+        Ok(())
+    }
+
+    #[test]
+    fn session_meta_rename_list_clear_and_delete_cleanup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("sessions.db");
+        let mut db = Store::keyed(&path, "ephemeral testing passphrase", true)?;
+        let r1 = Exchange {
+            time: now() - 5000,
+            session: "sess-alpha".into(),
+            host: "api.anthropic.com".into(),
+            method: "POST".into(),
+            ..Default::default()
+        };
+        let r2 = Exchange {
+            time: now(),
+            session: "sess-beta".into(),
+            host: "claude.ai".into(),
+            method: "GET".into(),
+            ..Default::default()
+        };
+        db.add(&r1)?;
+        db.add(&r2)?;
+
+        // Rename normalizes whitespace/control chars and persists in SQLCipher
+        let saved = db.set_session_label("sess-alpha", "  Claude Code\n\t Cold Start  ")?;
+        assert_eq!(saved.as_deref(), Some("Claude Code Cold Start"));
+
+        let list = db.sessions()?;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].session, "sess-beta");
+        assert_eq!(list[0].label, None);
+        assert_eq!(list[0].records, 1);
+        assert_eq!(list[1].session, "sess-alpha");
+        assert_eq!(list[1].label.as_deref(), Some("Claude Code Cold Start"));
+        assert_eq!(list[1].records, 1);
+
+        // Clearing label removes row from session_meta
+        assert_eq!(db.set_session_label("sess-alpha", "   ")?, None);
+        let cleared = db.sessions()?;
+        assert_eq!(
+            cleared
+                .iter()
+                .find(|s| s.session == "sess-alpha")
+                .and_then(|s| s.label.clone()),
+            None
+        );
+
+        // Re-set label then delete session: both events and session_meta row vanish
+        db.set_session_label("sess-alpha", "Before MCP")?;
+        assert_eq!(db.delete("sess-alpha")?, 1);
+        let after_delete = db.sessions()?;
+        assert_eq!(after_delete.len(), 1);
+        assert_eq!(after_delete[0].session, "sess-beta");
+
+        // Label on a session whose events get trimmed is also pruned
+        db.set_session_label("sess-beta", "Trim Target")?;
+        let old = Exchange {
+            time: 0,
+            session: "sess-old".into(),
+            ..Default::default()
+        };
+        db.add(&old)?;
+        db.set_session_label("sess-old", "Expired Run")?;
+        assert!(db.trim(30, 100_000)? >= 1);
+        let after_trim = db.sessions()?;
+        assert!(after_trim.iter().all(|s| s.session != "sess-old"));
         Ok(())
     }
 

@@ -1,6 +1,26 @@
 import Foundation
 import SwiftUI
 
+// MARK: - Persisted Session Metadata
+
+struct SessionMetadataRecord: Codable, Sendable, Equatable {
+    let session: String
+    let label: String?
+    let records: Int?
+    let firstTime: Int64?
+    let lastTime: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case session, label, records
+        case firstTime = "first_time"
+        case lastTime = "last_time"
+    }
+
+    static func decodeList(_ data: Data) throws -> [SessionMetadataRecord] {
+        try JSONDecoder().decode([SessionMetadataRecord].self, from: data)
+    }
+}
+
 // MARK: - Recorder State Model
 
 @MainActor final class Recorder: ObservableObject {
@@ -35,6 +55,7 @@ import SwiftUI
     @Published var rootURL: URL?
     @Published var expires: Date?
     @Published var activeSessionID: String?
+    @Published var sessionLabels: [String: String] = [:]
     @Published var redactions = ""
     @Published var include = ""
     @Published var hosts = ""
@@ -62,6 +83,7 @@ import SwiftUI
     private var stdoutBuffer = ""
     private var openTerminalOnStart = false
     private var statsAvailable = true
+    private var sessionsCommandAvailable = true
     private var socketWatchTask: Task<Void, Never>?
     private var knownSessions: Set<String> = []
 
@@ -444,9 +466,10 @@ import SwiftUI
         let activeApp = selectedApp
         let rawFilter = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         let shouldQueryStats = statsAvailable
+        let shouldQuerySessions = sessionsCommandAvailable
 
         do {
-            let (decodedRows, decodedStats, statsUnsupported) = try await Task.detached { () throws -> ([Row], StatsReport?, Bool) in
+            let (decodedRows, decodedStats, statsUnsupported, decodedSessions, sessionsUnsupported) = try await Task.detached { () throws -> ([Row], StatsReport?, Bool, [SessionMetadataRecord]?, Bool) in
                 var listArgs = ["list", "--limit", "250", "--filter", listQuery]
                 if let activeSession, !activeSession.isEmpty {
                     listArgs += ["--session", activeSession]
@@ -454,8 +477,22 @@ import SwiftUI
                 let listData = try Engine.read(listArgs)
                 let rows = try Row.decode(listData)
 
+                var sessionRecords: [SessionMetadataRecord]?
+                var sessionsCmdMissing = false
+                if shouldQuerySessions {
+                    do {
+                        let sData = try Engine.read(["sessions"])
+                        sessionRecords = try SessionMetadataRecord.decodeList(sData)
+                    } catch {
+                        let msg = error.localizedDescription.lowercased()
+                        if msg.contains("unrecognized subcommand") || msg.contains("unknown subcommand") || msg.contains("invalid subcommand") {
+                            sessionsCmdMissing = true
+                        }
+                    }
+                }
+
                 if !shouldQueryStats {
-                    return (rows, nil, true)
+                    return (rows, nil, true, sessionRecords, sessionsCmdMissing)
                 }
 
                 var statsArgs = ["stats", "--bucket-ms", "5000"]
@@ -471,19 +508,32 @@ import SwiftUI
                 do {
                     let statsData = try Engine.read(statsArgs)
                     let report = try StatsReport.decode(statsData)
-                    return (rows, report, false)
+                    return (rows, report, false, sessionRecords, sessionsCmdMissing)
                 } catch {
                     let msg = error.localizedDescription.lowercased()
                     if msg.contains("unrecognized subcommand") || msg.contains("unknown subcommand") || msg.contains("invalid subcommand") {
-                        return (rows, nil, true)
+                        return (rows, nil, true, sessionRecords, sessionsCmdMissing)
                     }
                     // Gracefully degrade to synthesized stats if stats command fails temporarily
-                    return (rows, nil, false)
+                    return (rows, nil, false, sessionRecords, sessionsCmdMissing)
                 }
             }.value
 
             if queryKey == "\(session ?? "")|\(selectedApp ?? "")|\(combinedListFilter())" {
                 knownSessions.formUnion(decodedRows.map(\.session))
+                if sessionsUnsupported {
+                    sessionsCommandAvailable = false
+                }
+                if let decodedSessions {
+                    var labels: [String: String] = [:]
+                    for meta in decodedSessions {
+                        knownSessions.insert(meta.session)
+                        if let lbl = meta.label?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+                            labels[meta.session] = lbl
+                        }
+                    }
+                    sessionLabels = labels
+                }
                 rows = decodedRows
                 if statsUnsupported {
                     statsAvailable = false
@@ -518,8 +568,63 @@ import SwiftUI
         return !trimmed.isEmpty && !isActiveRecordingSession(trimmed)
     }
 
+    func sessionLabel(for sessionID: String) -> String? {
+        guard let label = sessionLabels[sessionID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !label.isEmpty else { return nil }
+        return label
+    }
+
+    func displayName(forSession sessionID: String) -> String {
+        sessionLabel(for: sessionID) ?? sessionID
+    }
+
+    func pickerLabel(forSession sessionID: String) -> String {
+        if let label = sessionLabel(for: sessionID) {
+            let shortID = String(sessionID.prefix(8))
+            return "\(label) (\(shortID))"
+        }
+        return sessionID
+    }
+
+    func applyLocalSessionLabel(_ rawLabel: String, for sessionID: String) {
+        let cleaned = rawLabel
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        if cleaned.isEmpty {
+            sessionLabels.removeValue(forKey: sessionID)
+        } else {
+            sessionLabels[sessionID] = String(cleaned.prefix(120))
+        }
+    }
+
+    func renameSession(_ sessionID: String, to newLabel: String) async {
+        let trimmedSession = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSession.isEmpty else { return }
+        let cleaned = newLabel
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let capped = String(cleaned.prefix(120))
+        do {
+            _ = try await Task.detached {
+                try Engine.read(["rename", trimmedSession, capped])
+            }.value
+            applyLocalSessionLabel(capped, for: trimmedSession)
+            self.error = ""
+            if capped.isEmpty {
+                self.message = "Cleared label for session \(trimmedSession)"
+            } else {
+                self.message = "Renamed session to “\(capped)”"
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     func removeSessionFromLocalState(_ sessionID: String) {
         knownSessions.remove(sessionID)
+        sessionLabels.removeValue(forKey: sessionID)
         if session == sessionID {
             session = nil
         }

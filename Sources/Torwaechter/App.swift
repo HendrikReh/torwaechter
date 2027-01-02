@@ -111,6 +111,8 @@ struct Dashboard: View {
     @State private var showWizard = false
     @State private var didCheckAutoWizard = false
     @State private var sessionPendingDeletion: String?
+    @State private var sessionPendingRename: String?
+    @State private var renameDraft = ""
     @State private var copiedCommand = false
     @State private var copyCommandResetTask: Task<Void, Never>?
 
@@ -188,7 +190,33 @@ struct Dashboard: View {
                 sessionPendingDeletion = nil
             }
         } message: { sid in
-            Text("Permanently delete session “\(sid)” and all of its recorded exchanges and payloads from the local encrypted database? This cannot be undone.")
+            Text("Permanently delete session “\(model.displayName(forSession: sid))” and all of its recorded exchanges and payloads from the local encrypted database? This cannot be undone.")
+        }
+        .alert(
+            "Rename Session",
+            isPresented: Binding(
+                get: { sessionPendingRename != nil },
+                set: { if !$0 { sessionPendingRename = nil } }
+            ),
+            presenting: sessionPendingRename
+        ) { sid in
+            TextField("Session label (e.g. Claude Code — Cold Start)", text: $renameDraft)
+            Button("Save") {
+                let draft = renameDraft
+                sessionPendingRename = nil
+                Task { await model.renameSession(sid, to: draft) }
+            }
+            if model.sessionLabel(for: sid) != nil {
+                Button("Clear Label") {
+                    sessionPendingRename = nil
+                    Task { await model.renameSession(sid, to: "") }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                sessionPendingRename = nil
+            }
+        } message: { sid in
+            Text("Set a friendly display name for session \(sid). Stored in your local encrypted database; the immutable session ID stays unchanged.")
         }
         .onAppear {
             if model.requestClaudeWizard {
@@ -295,8 +323,10 @@ struct Dashboard: View {
 
                 ForEach(model.sessions, id: \.self) { s in
                     let isActive = model.isActiveRecordingSession(s)
+                    let displayTitle = model.displayName(forSession: s)
+                    let hasLabel = model.sessionLabel(for: s) != nil
                     SidebarRowButton(
-                        title: s,
+                        title: displayTitle,
                         systemImage: isActive ? "record.circle" : "clock",
                         selected: model.session == s,
                         trailingText: isActive ? "Live" : nil,
@@ -305,10 +335,22 @@ struct Dashboard: View {
                         model.session = (model.session == s) ? nil : s
                         Task { await model.reload(force: true) }
                     }
-                    .help(isActive
-                          ? "Active recording session — stop recording before deleting"
-                          : "Click to filter by this session; right-click to delete")
+                    .help(hasLabel
+                          ? "\(displayTitle) (\(s)) — Click to filter; right-click to rename or delete"
+                          : (isActive
+                             ? "Active recording session (\(s)) — right-click to rename; stop recording before deleting"
+                             : "Click to filter by this session; right-click to rename or delete"))
                     .contextMenu {
+                        Button("Rename Session…", systemImage: "pencil") {
+                            renameDraft = model.sessionLabel(for: s) ?? ""
+                            sessionPendingRename = s
+                        }
+                        if hasLabel {
+                            Button("Clear Label", systemImage: "arrow.uturn.backward") {
+                                Task { await model.renameSession(s, to: "") }
+                            }
+                        }
+                        Divider()
                         Button("Delete Session…", systemImage: "trash", role: .destructive) {
                             sessionPendingDeletion = s
                         }
@@ -802,11 +844,15 @@ struct Dashboard: View {
                 }
                 if let sid = model.session {
                     let isActive = model.isActiveRecordingSession(sid)
-                    ActiveScopeChip(label: "Session: \(sid)") {
+                    ActiveScopeChip(label: "Session: \(model.displayName(forSession: sid))") {
                         model.session = nil
                         Task { await model.reload(force: true) }
                     }
                     .contextMenu {
+                        Button("Rename Session…", systemImage: "pencil") {
+                            renameDraft = model.sessionLabel(for: sid) ?? ""
+                            sessionPendingRename = sid
+                        }
                         Button("Delete Session…", systemImage: "trash", role: .destructive) {
                             sessionPendingDeletion = sid
                         }
@@ -839,6 +885,10 @@ struct Dashboard: View {
                     }
                     if let sid = model.session {
                         Divider()
+                        Button("Rename Selected Session…", systemImage: "pencil") {
+                            renameDraft = model.sessionLabel(for: sid) ?? ""
+                            sessionPendingRename = sid
+                        }
                         Button("Delete Selected Session…", systemImage: "trash", role: .destructive) {
                             sessionPendingDeletion = sid
                         }

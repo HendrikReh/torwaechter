@@ -648,9 +648,11 @@ struct CompareView: View {
                 HStack(spacing: 10) {
                     Picker("Session A", selection: $sessionA) {
                         Text("Select Session A").tag("")
-                        ForEach(model.sessions, id: \.self) { Text($0).tag($0) }
+                        ForEach(model.sessions, id: \.self) {
+                            Text(model.pickerLabel(forSession: $0)).tag($0)
+                        }
                     }
-                    .frame(maxWidth: 230)
+                    .frame(maxWidth: 250)
                     .help("Baseline session (before)")
 
                     Button {
@@ -664,9 +666,11 @@ struct CompareView: View {
 
                     Picker("Session B", selection: $sessionB) {
                         Text("Select Session B").tag("")
-                        ForEach(model.sessions, id: \.self) { Text($0).tag($0) }
+                        ForEach(model.sessions, id: \.self) {
+                            Text(model.pickerLabel(forSession: $0)).tag($0)
+                        }
                     }
-                    .frame(maxWidth: 230)
+                    .frame(maxWidth: 250)
                     .help("Comparison session (after)")
 
                     Button("Compare", systemImage: "arrow.left.arrow.right") {

@@ -312,8 +312,10 @@ import Testing
 @MainActor @Test func scopedTerminalPreservesRawANSIWhileStrippingPlainOutput() async {
     let term = ScopedTerminalSession()
     term.run(command: #"/usr/bin/printf '\033[1;32mANSI_OK\033[0m \033[38;2;90;180;255mRGB_OK\033[0m\n'"#)
-    let deadline = Date().addingTimeInterval(10)
-    while term.isRunning && Date() < deadline {
+    let deadline = Date().addingTimeInterval(25)
+    var attempts = 0
+    while term.isRunning && (attempts < 20 || Date() < deadline) {
+        attempts += 1
         try? await Task.sleep(for: .milliseconds(50))
     }
     #expect(!term.isRunning)

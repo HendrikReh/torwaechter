@@ -77,6 +77,13 @@ enum Command {
     Delete {
         session: String,
     },
+    /// List recorded sessions and any friendly labels as JSON.
+    Sessions,
+    /// Set or clear (empty string) a friendly display label for a session.
+    Rename {
+        session: String,
+        label: String,
+    },
     /// Inspect active external sockets owned by an app's process tree via read-only libproc.
     Sockets {
         #[arg(long)]
@@ -192,6 +199,17 @@ fn main() -> Result<()> {
             )?)?
         ),
         Command::Delete { session } => println!("Removed {} records", db.delete(&session)?),
+        Command::Sessions => println!("{}", serde_json::to_string_pretty(&db.sessions()?)?),
+        Command::Rename { session, label } => {
+            let stored = db.set_session_label(&session, &label)?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "session": session.trim(),
+                    "label": stored,
+                }))?
+            );
+        }
     }
     Ok(())
 }

@@ -45,7 +45,9 @@ struct Reports: View {
     private func pick(_ title: String, selection: Binding<String>) -> some View {
         Picker(title, selection: selection) {
             Text("Select session").tag("")
-            ForEach(sessions, id: \.self) { Text($0).tag($0) }
+            ForEach(sessions, id: \.self) {
+                Text(model.pickerLabel(forSession: $0)).tag($0)
+            }
         }
     }
 
@@ -94,7 +96,7 @@ struct Reports: View {
                     ProSectionHeader(
                         title: "Audit & Compare",
                         systemImage: "doc.text.magnifyingglass",
-                        badge: first.isEmpty ? nil : first,
+                        badge: first.isEmpty ? nil : model.displayName(forSession: first),
                         tint: .accentColor
                     )
                 }

@@ -435,3 +435,37 @@ import Testing
     #expect(!model.isActiveRecordingSession("sess-2026-claude-a"))
     #expect(model.canDeleteSession("sess-2026-claude-a"))
 }
+
+@MainActor @Test func sessionLabelMetadataDecodingDisplayAndCleanup() throws {
+    let json = #"""
+    [
+      {"session":"6e75f36bde8b0ff0","label":"Claude Code Cold Start","records":18,"first_time":1735640000000,"last_time":1735640050000},
+      {"session":"aed07f7e75e7ad91","records":4}
+    ]
+    """#
+    let decoded = try SessionMetadataRecord.decodeList(Data(json.utf8))
+    #expect(decoded.count == 2)
+    #expect(decoded[0].session == "6e75f36bde8b0ff0")
+    #expect(decoded[0].label == "Claude Code Cold Start")
+    #expect(decoded[0].records == 18)
+    #expect(decoded[1].label == nil)
+
+    let model = try makeRichWorkspaceModel()
+    #expect(model.displayName(forSession: "sess-2026-claude-a") == "sess-2026-claude-a")
+    #expect(model.pickerLabel(forSession: "sess-2026-claude-a") == "sess-2026-claude-a")
+
+    model.applyLocalSessionLabel("  Before MCP\nUpdate  ", for: "sess-2026-claude-a")
+    #expect(model.sessionLabel(for: "sess-2026-claude-a") == "Before MCP Update")
+    #expect(model.displayName(forSession: "sess-2026-claude-a") == "Before MCP Update")
+    #expect(model.pickerLabel(forSession: "sess-2026-claude-a") == "Before MCP Update (sess-202)")
+
+    // Deleting a session cleans up its label too
+    model.removeSessionFromLocalState("sess-2026-claude-a")
+    #expect(model.sessionLabel(for: "sess-2026-claude-a") == nil)
+
+    // Clearing with whitespace removes the label
+    model.applyLocalSessionLabel("After MCP", for: "sess-2026-claude-b")
+    #expect(model.sessionLabel(for: "sess-2026-claude-b") == "After MCP")
+    model.applyLocalSessionLabel("   ", for: "sess-2026-claude-b")
+    #expect(model.sessionLabel(for: "sess-2026-claude-b") == nil)
+}
