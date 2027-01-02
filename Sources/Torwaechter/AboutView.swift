@@ -26,7 +26,7 @@ struct AboutLink: Identifiable, Sendable, Equatable {
 
 enum AboutInfo {
     static let appName = "Torwächter"
-    static let fallbackVersion = "0.4.1"
+    static let fallbackVersion = "0.4.2"
     static let tagline = "Local, consent-based HTTP and HTTPS privacy inspector for macOS apps you control."
     static let copyright = "Copyright © 2026 Hendrik Reh"
     static let terms = "Licensed under the Apache License, Version 2.0, without warranty."

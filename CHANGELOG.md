@@ -2,6 +2,18 @@
 
 All notable changes to Torwächter are documented in this file.
 
+## [0.4.2] - 2027-01-02
+
+Read-only Local Binary Surface & `eslogger` handoff in the Setup Wizard, Network Extension protocol coverage (QUIC/DNS/TCP/UDP/uninspectable) with live extension status feedback, and green macOS 15 CI.
+
+### Added
+- **Local Binary Surface & Scoped `eslogger` Handoff (Wizard Step 2):** Added a read-only local binary inspection card (`BinarySurface.swift`) using `codesign`, `otool`, and `nm` to summarize entitlements, linked frameworks, and privacy/system symbols for any selected `.app` or CLI binary, plus a copyable scoped `eslogger` command for OS-level file/process auditing.
+- **Network Extension Protocol Coverage (`FlowCoverage.swift`):** Classifies observed metadata-only flows into **QUIC** (UDP/443), **DNS** (UDP/TCP 53, DoT/DoQ 853), **TCP**, **UDP**, and **Uninspectable** while preserving available `remoteHostname` + port and bare IPv6 safety, displayed in **Connection Monitor** alongside an explicit 4-point **Observability Limitations** panel.
+- **Inline System Extension Version Status & Action Feedback:** Connection Monitor now queries `OSSystemExtensionRequest.propertiesRequest` to show a live version/up-to-date pill (`Active · 0.4.2 (Up to date)` / `Update available` / `Awaiting approval`) and inline progress/result banners during activation, replacement, and deactivation.
+
+### Fixed
+- Fixed Swift 6.0 / macOS 15 SDK compatibility in `Sources/FlowProvider/main.swift` (`@preconcurrency import NetworkExtension` and `startProxy` completion handler sendability), `Sources/Torwaechter/Monitor.swift` (exhaustive `InstalledExtensionState` switch), and `tests/InspectorTests/InspectorUI.swift` (borderless unconstrained offscreen `NSWindow` for 1× headless CI displays).
+
 ## [0.4.1] - 2027-01-02
 
 Tracker sensitive-context callouts, opt-in CNAME cloaking verification, and a deep-dive local OS & binary auditing guide pairing Torwächter with Hopper Reverse Toolkit.

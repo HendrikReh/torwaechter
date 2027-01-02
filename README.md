@@ -2,7 +2,7 @@
 
 Local, consent-based HTTP and HTTPS privacy auditing for applications you control on macOS 15+. The Rust CLI binds strictly to IPv4 loopback (`127.0.0.1`). It never sets a system proxy or installs a trusted certificate.
 
-**Links:** [Website](https://hendrikreh.github.io/torwaechter/) · [Download v0.4.1 (macOS Apple Silicon)](https://github.com/HendrikReh/torwaechter/releases/latest) · [User guide](docs/user-guide.md) · [Claude Code + Hopper Deep Dive](docs/claude-code-audit-deep-dive.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
+**Links:** [Website](https://hendrikreh.github.io/torwaechter/) · [Download v0.4.2 (macOS Apple Silicon)](https://github.com/HendrikReh/torwaechter/releases/latest) · [User guide](docs/user-guide.md) · [Claude Code + Hopper Deep Dive](docs/claude-code-audit-deep-dive.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
 <p>
   <picture>
@@ -14,11 +14,11 @@ Local, consent-based HTTP and HTTPS privacy auditing for applications you contro
 
 ## Install on macOS (Apple Silicon)
 
-Download the signed and notarized `Torwaechter-v0.4.1-macos-arm64.zip` from the [latest release](https://github.com/HendrikReh/torwaechter/releases/latest), verify its checksum and Apple notarization, unpack the archive, and move `Torwaechter.app` into `/Applications/`:
+Download the signed and notarized `Torwaechter-v0.4.2-macos-arm64.zip` from the [latest release](https://github.com/HendrikReh/torwaechter/releases/latest), verify its checksum and Apple notarization, unpack the archive, and move `Torwaechter.app` into `/Applications/`:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-ditto -x -k Torwaechter-v0.4.1-macos-arm64.zip /tmp/torwaechter-unpack
+ditto -x -k Torwaechter-v0.4.2-macos-arm64.zip /tmp/torwaechter-unpack
 codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
 spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
 ```

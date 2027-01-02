@@ -18,11 +18,11 @@ Torwächter binds strictly to IPv4 loopback (`127.0.0.1`). It never changes macO
 
 Prebuilt, Developer ID–signed and Apple-notarized builds for Apple Silicon macOS 15+ are published on [GitHub Releases](https://github.com/HendrikReh/torwaechter/releases/latest):
 
-1. Download `Torwaechter-v0.4.1-macos-arm64.zip` and `SHA256SUMS`.
+1. Download `Torwaechter-v0.4.2-macos-arm64.zip` and `SHA256SUMS`.
 2. Verify the download and signature before opening:
    ```sh
    shasum -a 256 -c SHA256SUMS --ignore-missing
-   ditto -x -k Torwaechter-v0.4.1-macos-arm64.zip /tmp/torwaechter-unpack
+   ditto -x -k Torwaechter-v0.4.2-macos-arm64.zip /tmp/torwaechter-unpack
    codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
    spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
    ```
