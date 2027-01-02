@@ -11,6 +11,10 @@ import Security
     @Published var info = "Select each signed app or helper explicitly."
     @Published var isActive = false
     private var manager: NETransparentProxyManager?
+
+    var coverageSnapshot: FlowSnapshot {
+        FlowSnapshot.parse(info)
+    }
     /// Returns the selected URL plus any nested helper `.app` bundles inside a `.app` bundle
     /// (such as Electron/Chromium network helpers under `Contents/Frameworks` or `Contents/Helpers`).
     nonisolated static func bundleAndHelperURLs(for url: URL) -> [URL] {
@@ -196,6 +200,9 @@ struct MonitoringView: View {
     var onOpenTraffic: (() -> Void)? = nil
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
+    @State private var selectedCategory: FlowProtocolCategory? = nil
+    @State private var showRawOutput = false
+    @State private var showLimitations = false
 
     private var available: Bool {
         FileManager.default.fileExists(
@@ -214,7 +221,8 @@ struct MonitoringView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("Connection Monitor")
@@ -356,27 +364,31 @@ struct MonitoringView: View {
             }
             .disabled(!available)
 
-            ProSectionHeader(title: "Observed Connection Output", systemImage: "waveform.path.ecg")
+            protocolCoverageCard(snapshot: monitor.coverageSnapshot)
 
-            ScrollView([.vertical, .horizontal]) {
-                Text(monitor.info)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDefaultFg)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+            HStack {
+                ProSectionHeader(
+                    title: "Observed Connection Output",
+                    systemImage: "waveform.path.ecg",
+                    count: monitor.coverageSnapshot.isMetadataReport ? monitor.coverageSnapshot.entries.count : nil
+                )
+                Spacer()
+                if monitor.coverageSnapshot.isMetadataReport && !monitor.coverageSnapshot.entries.isEmpty {
+                    Picker("Output format", selection: $showRawOutput) {
+                        Text("Structured").tag(false)
+                        Text("Raw").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 150)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                TorwaechterTheme.consoleBackground(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
-            )
+
+            observedOutputView(snapshot: monitor.coverageSnapshot)
+            }
+            .padding(18)
         }
-        .padding(18)
         .frame(minWidth: 520, minHeight: 460)
         .background(TorwaechterTheme.canvasBackground(for: colorScheme))
         .task {
@@ -384,6 +396,202 @@ struct MonitoringView: View {
                 await monitor.syncStatus()
             }
         }
+    }
+
+    private func categoryTint(_ category: FlowProtocolCategory) -> Color {
+        switch category {
+        case .quic:
+            return TorwaechterTheme.methodColor("PATCH", scheme: colorScheme)
+        case .dns:
+            return TorwaechterTheme.methodColor("PUT", scheme: colorScheme)
+        case .tcp:
+            return TorwaechterTheme.methodColor("GET", scheme: colorScheme)
+        case .udp:
+            return TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+        case .uninspectable:
+            return TorwaechterTheme.methodColor("DELETE", scheme: colorScheme)
+        }
+    }
+
+    @ViewBuilder
+    private func protocolCoverageCard(snapshot: FlowSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ProSectionHeader(
+                    title: "Protocol Coverage & Observability Limits",
+                    systemImage: "eye.trianglebadge.exclamationmark"
+                )
+                Spacer()
+                Text("Direct-routed · Metadata only")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(TorwaechterTheme.subtleTint(for: colorScheme), in: Capsule())
+            }
+
+            MonitorChipWrapLayout(spacing: 6) {
+                if selectedCategory != nil {
+                    Button {
+                        selectedCategory = nil
+                    } label: {
+                        Text("All (\(snapshot.counts.recordedTotal))")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(TorwaechterTheme.subtleTint(for: colorScheme), in: Capsule())
+                            .overlay(Capsule().strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(FlowProtocolCategory.allCases, id: \.self) { category in
+                    let count = snapshot.counts.count(for: category)
+                    let tint = categoryTint(category)
+                    let isSelected = selectedCategory == category
+                    Button {
+                        selectedCategory = isSelected ? nil : category
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(tint)
+                                .frame(width: 6, height: 6)
+                            Text(category.badgeLabel)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            if snapshot.isMetadataReport {
+                                Text("\(count)")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .foregroundStyle(isSelected ? Color.white : tint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            isSelected ? tint : TorwaechterTheme.badgeFill(tint, scheme: colorScheme),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(TorwaechterTheme.badgeStroke(tint, scheme: colorScheme), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(category.shortDescription)
+                }
+
+                if snapshot.counts.overflow > 0 {
+                    let warnTint = TorwaechterTheme.methodColor("DELETE", scheme: colorScheme)
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                        Text("\(snapshot.counts.overflow) omitted (\(FlowFormat.maxEntries)-entry cap)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    }
+                    .foregroundStyle(warnTint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(TorwaechterTheme.badgeFill(warnTint, scheme: colorScheme), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(TorwaechterTheme.badgeStroke(warnTint, scheme: colorScheme), lineWidth: 0.75)
+                    )
+                    .help("In-memory buffer reached \(FlowFormat.maxEntries) entries; additional matching flows were counted without silent loss.")
+                }
+            }
+
+            Text("Surfaces QUIC (UDP/443), direct DNS sockets (UDP/TCP 53, DoT/DoQ 853), TCP/UDP starts, and uninspectable flows. No payloads decrypted; system mDNSResponder lookups run outside app scope.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            DisclosureGroup(isExpanded: $showLimitations) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(FlowSnapshot.observabilityLimitations) { item in
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(item.title)
+                                .font(.caption.weight(.semibold))
+                            Text(item.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                Text("Explicit observability limitations")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(cornerRadius: 12, padding: 12)
+    }
+
+    @ViewBuilder
+    private func observedOutputView(snapshot: FlowSnapshot) -> some View {
+        let filteredEntries: [FlowEntry] = {
+            guard let selectedCategory else { return snapshot.entries }
+            return snapshot.entries.filter { $0.category == selectedCategory }
+        }()
+
+        ScrollView([.vertical, .horizontal]) {
+            if snapshot.isMetadataReport && !snapshot.entries.isEmpty && !showRawOutput {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(snapshot.header)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDimFg)
+                        .textSelection(.enabled)
+
+                    if filteredEntries.isEmpty, let selectedCategory {
+                        Text("No \(selectedCategory.badgeLabel) flows observed in this snapshot.")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                    } else {
+                        ForEach(filteredEntries) { entry in
+                            let tint = categoryTint(entry.category)
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(entry.timestamp)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).logTimestamp)
+                                Text(entry.wireKind)
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(tint)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(TorwaechterTheme.badgeFill(tint, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                Text(entry.signingID)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDimFg)
+                                Text(entry.destination)
+                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDefaultFg)
+                            }
+                            .textSelection(.enabled)
+                            .help(entry.category.shortDescription)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            } else {
+                Text(monitor.info)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDefaultFg)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 180, idealHeight: 240)
+        .background(
+            TorwaechterTheme.consoleBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
