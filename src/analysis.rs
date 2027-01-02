@@ -154,8 +154,8 @@ mod tests {
             .join("&");
         let p = Policy {
             profile: Profile::Audit,
-            include: vec![],
-            redact: vec![],
+            redaction: true,
+            ..Default::default()
         };
         let mut r = Exchange {
             method: "GET".into(),

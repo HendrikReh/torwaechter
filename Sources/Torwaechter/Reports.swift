@@ -7,6 +7,7 @@ struct Reports: View {
     @State private var first = ""
     @State private var second = ""
     @State private var format = "html"
+    @State private var includeUnredacted = false
     @State private var result = "Select a session to inspect its evidence."
     @State private var busy = false
     @State private var preview = ""
@@ -14,10 +15,17 @@ struct Reports: View {
     @State private var copyResetTask: Task<Void, Never>?
 
     private var sessions: [String] { model.sessions }
-    private var policy: String { first + "/" + format }
+    private var policy: String { first + "/" + format + "/" + (includeUnredacted ? "unredacted" : "sanitized") }
     private var isSameSessionSelected: Bool { !first.isEmpty && first == second }
     private var canCompare: Bool { !first.isEmpty && !second.isEmpty && first != second }
     private var isPreviewValid: Bool { !first.isEmpty && preview == policy }
+
+    private func exportArgs(outPath: String? = nil) -> [String] {
+        var args = ["export", "--session", first, "--format", format]
+        if includeUnredacted { args.append("--unredacted") }
+        if let outPath { args += ["--out", outPath] }
+        return args
+    }
 
     private func run(_ args: [String], validating: String = "") {
         busy = true
@@ -70,16 +78,16 @@ struct Reports: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .torwaechterCard(cornerRadius: 12, padding: 12)
 
-            // Section 2: Sanitized Export
+            // Section 2: Export
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     TorwaechterStepBadge(number: 2)
-                    Text("Sanitized Export")
+                    Text(includeUnredacted ? "Unredacted Export" : "Sanitized Export")
                         .font(.subheadline.weight(.semibold))
                     HelpPopoverButton(
-                        title: "Sanitized Exports & Preview Requirement",
-                        message: "Exports always apply Torwächter's redaction policy so secrets and tokens stay excluded. Previewing first renders the exact sanitized output below so you can verify redactions before writing a file to disk.",
-                        tip: "Changing the selected session or format invalidates the preview until you click \"1. Preview Sanitized\" again."
+                        title: "Exports & Preview Requirement",
+                        message: "Exports are sanitized by default so secrets, headers, bodies, and routes stay excluded when sharing. Enable \"Include unredacted local data\" only when you explicitly want full local records written to disk.",
+                        tip: "Changing the selected session, format, or unredacted toggle invalidates the preview until you click Preview again."
                     )
                 }
                 HStack(spacing: 8) {
@@ -90,29 +98,38 @@ struct Reports: View {
                     }
                     .frame(width: 170)
 
-                    Button("1. Preview Sanitized") {
-                        run(["export", "--session", first, "--format", format], validating: policy)
+                    Button(includeUnredacted ? "1. Preview Unredacted" : "1. Preview Sanitized") {
+                        run(exportArgs(), validating: policy)
                     }
                     .disabled(first.isEmpty)
-                    .help("Render the sanitized export output below to verify redactions before saving")
+                    .help(includeUnredacted
+                          ? "Preview export summary before writing unredacted local data to disk"
+                          : "Render the sanitized export summary below to verify redactions before saving")
 
                     Button("2. Save Export…") {
                         let panel = NSSavePanel()
                         panel.nameFieldStringValue = "audit." + format
                         if panel.runModal() == .OK, let url = panel.url {
-                            run(["export", "--session", first, "--format", format, "--out", url.path])
+                            run(exportArgs(outPath: url.path))
                         }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!isPreviewValid)
                     .help(isPreviewValid
-                          ? "Write the verified sanitized export to a file"
-                          : "Click Preview first to verify sanitized output before saving")
+                          ? "Write the verified export to a file"
+                          : "Click Preview first before saving")
 
                     if busy { ProgressView().controlSize(.small) }
                 }
-                if !isPreviewValid {
-                    Label("Preview required before saving so you can verify redactions", systemImage: "eye")
+                Toggle("Include unredacted local data (--unredacted)", isOn: $includeUnredacted)
+                    .font(.caption)
+                    .help("Off by default. Enable to write full unredacted headers, query values, bodies, routes, and client info to the exported file.")
+                if includeUnredacted {
+                    Label("Warning: export will include unredacted headers, query values, bodies, and routes. Review carefully before sharing.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else if !isPreviewValid {
+                    Label("Preview required before saving so you can verify export policy", systemImage: "eye")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -323,6 +323,7 @@ struct Row: Identifiable, Sendable, Equatable {
     let requestHeaders: [KeyValuePair]
     let responseHeaders: [KeyValuePair]
     let requestBody: JSONValue?
+    let responseBody: JSONValue?
     let tlsFailure: String?
     let tlsProgress: String?
     let tunnelFailure: TunnelFailure?
@@ -350,6 +351,7 @@ struct Row: Identifiable, Sendable, Equatable {
         requestHeaders: [KeyValuePair] = [],
         responseHeaders: [KeyValuePair] = [],
         requestBody: JSONValue? = nil,
+        responseBody: JSONValue? = nil,
         tlsFailure: String? = nil,
         tlsProgress: String? = nil,
         tunnelFailure: TunnelFailure? = nil,
@@ -376,6 +378,7 @@ struct Row: Identifiable, Sendable, Equatable {
         self.requestHeaders = requestHeaders
         self.responseHeaders = responseHeaders
         self.requestBody = requestBody
+        self.responseBody = responseBody
         self.tlsFailure = tlsFailure
         self.tlsProgress = tlsProgress
         self.tunnelFailure = tunnelFailure
@@ -455,6 +458,9 @@ struct Row: Identifiable, Sendable, Equatable {
             let requestBody: JSONValue? = reqObj?["body"].flatMap { value in
                 value is NSNull ? nil : JSONValue.from(any: value)
             }
+            let responseBody: JSONValue? = respObj?["body"].flatMap { value in
+                value is NSNull ? nil : JSONValue.from(any: value)
+            }
             let query = parsePairs(obj["query"], prefix: "q")
 
             let tunnelFailure: TunnelFailure? = {
@@ -496,6 +502,7 @@ struct Row: Identifiable, Sendable, Equatable {
                 requestHeaders: requestHeaders,
                 responseHeaders: responseHeaders,
                 requestBody: requestBody,
+                responseBody: responseBody,
                 tlsFailure: obj["tls_failure"] as? String,
                 tlsProgress: obj["tls_progress"] as? String,
                 tunnelFailure: tunnelFailure,

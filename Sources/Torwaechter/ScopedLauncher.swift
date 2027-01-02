@@ -42,7 +42,7 @@ enum LaunchPresetKind: String, CaseIterable, Sendable, Identifiable {
             LaunchPresetDefaults(
                 appLabel: "Claude Code",
                 profile: "audit",
-                hosts: "api.anthropic.com,claude.ai,s-cdn.anthropic.com,a-cdn.anthropic.com",
+                hosts: "api.anthropic.com,claude.ai,s-cdn.anthropic.com,a-cdn.anthropic.com,statsig.anthropic.com,o1158394.ingest.sentry.io",
                 certMode: .ca,
                 tunnelWithoutUA: "",
                 defaultCommand: "claude"
@@ -102,7 +102,8 @@ enum ScopedLauncher {
         certPath: String?,
         certMode: CertMode,
         preset: LaunchPresetKind,
-        customTarget: String = ""
+        customTarget: String = "",
+        proxyMode: ProxyMode = .forward
     ) -> String {
         let cleanPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
         // The port is interpolated unquoted into a shell command; accept only a valid TCP port
@@ -117,6 +118,20 @@ enum ScopedLauncher {
             return String(portNum)
         }()
         let proxyURL = "http://127.0.0.1:\(validPort)"
+
+        if proxyMode == .reverse {
+            let target: String
+            switch preset {
+            case .claudeCode:
+                target = "claude"
+            case .claudeDesktop:
+                target = shellQuote(LaunchPresetKind.claudeDesktop.defaults.defaultCommand)
+            case .custom:
+                let resolved = resolvedExecutablePath(for: customTarget)
+                target = resolved.isEmpty ? "<your-cli-or-app-binary>" : shellQuote(resolved)
+            }
+            return "ANTHROPIC_BASE_URL=\(proxyURL) \(target)"
+        }
 
         var parts = [
             "HTTP_PROXY=\(proxyURL)",
@@ -211,12 +226,12 @@ struct RecordSetupSheet: View {
     }
 
     private var previewCertPath: String? {
-        guard !trimmedHosts.isEmpty else { return nil }
+        guard model.proxyMode == .forward, !trimmedHosts.isEmpty else { return nil }
         return model.rootURL?.path ?? Engine.directory.appending(path: "<session-cert>.pem").path
     }
 
     private var canCopyLaunchCommand: Bool {
-        previewCertPath == nil || model.rootURL != nil
+        model.proxyMode == .reverse || previewCertPath == nil || model.rootURL != nil
     }
 
     private var isCustomTargetMissing: Bool {
@@ -227,6 +242,10 @@ struct RecordSetupSheet: View {
     private var advancedSummaryCaption: String {
         let trimmedPort = model.port.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayPort = trimmedPort.isEmpty ? "8877" : trimmedPort
+        if model.proxyMode == .reverse {
+            let upstream = model.reverseUpstream.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Port \(displayPort) · Reverse → \(upstream.isEmpty ? "https://api.anthropic.com" : upstream)"
+        }
         if inspectionHostCount == 0 {
             return "Port \(displayPort) · Encrypted tunnels only"
         }
@@ -240,7 +259,8 @@ struct RecordSetupSheet: View {
             certPath: previewCertPath,
             certMode: model.certMode,
             preset: model.selectedPreset,
-            customTarget: model.customTargetPath
+            customTarget: model.customTargetPath,
+            proxyMode: model.proxyMode
         )
     }
 
@@ -293,16 +313,45 @@ struct RecordSetupSheet: View {
                         Label("Uses Direct Leaf certificate trust and bypasses inspection on api.anthropic.com requests without a User-Agent. Launch a separate test instance; never disturbs a running Claude for Mac.", systemImage: "info.circle")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    } else {
+                        Picker("Proxy mode", selection: $model.proxyMode) {
+                            ForEach(ProxyMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(model.proxyMode.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if model.proxyMode == .reverse {
+                            TextField("Reverse upstream origin", text: $model.reverseUpstream, prompt: Text("https://api.anthropic.com"))
+                                .help("Verified HTTPS upstream origin for ANTHROPIC_BASE_URL reverse-proxy mode")
+                        }
                     }
                 }
 
                 Section {
+                    Toggle("Redact sensitive data", isOn: $model.redactionEnabled)
+                        .help("Off by default: store full headers, query values, and bodies in the local encrypted database. Turn on to redact credentials, auth headers, tokens, and Audit body values.")
+                    Text(model.redactionEnabled
+                         ? "On: sensitive headers, tokens, credentials, and URLs are redacted before local storage (Audit profile also withholds JSON leaf values)."
+                         : "Off (default): full headers, query values, and JSON/form bodies are stored unredacted in your local encrypted database. Public exports remain sanitized by default.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if model.redactionEnabled {
+                        TextField("Extra redacted fields", text: $model.redactions, prompt: Text("Optional, comma-separated"))
+                            .help("Comma-separated header, query, or JSON field names to redact in addition to the built-in sensitive rules")
+                    }
+
                     Picker("Profile", selection: $model.profile) {
                         ForEach(["metadata", "audit", "developer", "custom"], id: \.self) {
                             Text($0.capitalized).tag($0)
                         }
                     }
-                    Text(CaptureProfileHelp.summary(for: model.profile))
+                    Text(CaptureProfileHelp.summary(for: model.profile, redactionEnabled: model.redactionEnabled))
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -313,9 +362,9 @@ struct RecordSetupSheet: View {
                     HStack(spacing: 5) {
                         Text("Capture policy")
                         HelpPopoverButton(
-                            title: "Capture Profiles",
-                            message: "Capture profiles control how much request and response detail Torwächter keeps in your local database. Credentials, auth headers, and session tokens remain redacted.",
-                            tip: "Metadata = hosts & bytes only · Audit = recommended default with privacy findings · Developer = fuller debugging fields · Custom = explicit allowlist."
+                            title: "Redaction & Capture Profiles",
+                            message: "Redaction is off by default so local SQLCipher recordings keep full headers, query values, and JSON/form bodies for inspection. Enable \"Redact sensitive data\" to mask credentials, auth headers, tokens, and (in Audit profile) JSON leaf values.",
+                            tip: "Public file exports remain sanitized by default unless you explicitly opt in to an unredacted export."
                         )
                     }
                 }
@@ -324,9 +373,6 @@ struct RecordSetupSheet: View {
                     DisclosureGroup(isExpanded: $showAdvanced) {
                         TextField("Loopback port", text: $model.port)
                             .help("Local TCP port on 127.0.0.1 for the recording proxy (default 8877)")
-
-                        TextField("Extra redacted fields", text: $model.redactions, prompt: Text("Optional, comma-separated"))
-                            .help("Comma-separated header or JSON field names to redact in addition to the profile defaults")
 
                         TextField("Inspect HTTPS hosts", text: $model.hosts, prompt: Text("Optional, comma-separated hostnames"))
                             .help("Comma-separated hostnames to decrypt with the session cert; leave blank for encrypted tunnels only")

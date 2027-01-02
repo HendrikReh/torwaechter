@@ -15,8 +15,8 @@ This guide covers repository structure, architecture, build configuration, exten
 | `src/tunnel.rs` | Opaque `CONNECT` bidirectional relay, setup stage tracking (`interrupted_at`), per-side error classification (`tunnel_failure`), and bounded post-reset cleanup (250 ms / 64 KiB) |
 | `src/tls.rs` | Ephemeral 24-hour session CA (`--ca-out`) and self-signed non-CA leaf (`--leaf-out`) generation, memory-only signing keys, upstream root verification (`--upstream-ca`), and TLS failure/progress classification |
 | `src/settle.rs` | Tracking active selective tunnels (`--tunnel-without-user-agent`) and 1-second quiet detection for `--settle-ms` / `SIGUSR1` |
-| `src/policy.rs` | Profiles (`metadata`, `audit`, `developer`, `custom`), sensitive field heuristics, safe header allowlist, 256 KiB bounded body inspection, gzip decoding, JSON shaping |
-| `src/stream.rs` | Streaming body observer, SSE event boundary summaries, WebSocket frame summaries, and protobuf gRPC envelope field-name extraction (`--grpc-schema`) |
+| `src/policy.rs` | Profiles (`metadata`, `audit`, `developer`, `custom`), opt-in `--redaction` (off by default), numeric LLM token-counter safeguard, configurable `--max-body-kb` (default 2048 KiB), bounded `gzip`/`deflate`/`br`/`zstd` decoding, and JSON shaping |
+| `src/stream.rs` | Streaming body observer, Anthropic/OpenAI SSE event & token/tool summarization, WebSocket frame summaries, and protobuf gRPC envelope field-name extraction (`--grpc-schema`) |
 | `src/store.rs` | SQLCipher database management, macOS Keychain key retrieval (`org.torwaechter.recorder`) / `TORWAECHTER_PASSPHRASE`, race-free `O_NOFOLLOW`/`fchmod` `0600` tightening on existing DBs and sidecars, FTS5 full-text indexing, retention pruning, and batched writes |
 | `src/payload.rs` | Independent AES-GCM envelope encryption for structured bodies exceeding 16 KiB |
 | `src/filter.rs` | Conjunction filter parser (`and`), numeric unit conversion (`ms`, `s`, `KB`, `MB`), FTS5 phrase extraction, and in-memory predicate matching |

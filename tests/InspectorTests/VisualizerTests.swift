@@ -449,6 +449,8 @@ enum SyntheticFixtures {
     #expect(model.certMode == .ca)
     #expect(model.profile == "audit")
     #expect(model.hosts.contains("api.anthropic.com"))
+    #expect(model.hosts.contains("statsig.anthropic.com"))
+    #expect(model.hosts.contains("o1158394.ingest.sentry.io"))
     #expect(model.tunnelWithoutUA.isEmpty)
 
     let caArgs = model.buildRecordArguments(certURL: URL(filePath: "/tmp/ca.pem"))
@@ -456,6 +458,41 @@ enum SyntheticFixtures {
     #expect(caArgs.contains("--ca-out"))
     #expect(!caArgs.contains("--leaf-out"))
     #expect(!caArgs.contains("--tunnel-without-user-agent"))
+    #expect(!caArgs.contains("--redaction"))
+    #expect(!caArgs.contains("--redact"))
+    #expect(!caArgs.contains("--reverse-upstream"))
+
+    // Reverse proxy mode uses ANTHROPIC_BASE_URL and --reverse-upstream without session certificates.
+    model.proxyMode = .reverse
+    model.reverseUpstream = "https://api.anthropic.com"
+    let reverseArgs = model.buildRecordArguments(certURL: URL(filePath: "/tmp/unused.pem"))
+    #expect(reverseArgs.contains("--reverse-upstream"))
+    #expect(reverseArgs.contains("https://api.anthropic.com"))
+    #expect(!reverseArgs.contains("--ca-out"))
+    #expect(!reverseArgs.contains("--inspect"))
+    let reverseCmd = ScopedLauncher.launchCommand(
+        port: "8877",
+        certPath: nil,
+        certMode: .ca,
+        preset: .claudeCode,
+        proxyMode: .reverse
+    )
+    #expect(reverseCmd == "ANTHROPIC_BASE_URL=http://127.0.0.1:8877 claude")
+    model.proxyMode = .forward
+
+    // Redaction is off by default; extra redacted fields are ignored until redaction is enabled.
+    model.redactions = "custom_secret"
+    let offArgs = model.buildRecordArguments(certURL: URL(filePath: "/tmp/ca.pem"))
+    #expect(!offArgs.contains("--redaction"))
+    #expect(!offArgs.contains("--redact"))
+
+    model.redactionEnabled = true
+    let onArgs = model.buildRecordArguments(certURL: URL(filePath: "/tmp/ca.pem"))
+    #expect(onArgs.contains("--redaction"))
+    #expect(onArgs.contains("--redact"))
+    #expect(onArgs.contains("custom_secret"))
+    model.redactionEnabled = false
+    model.redactions = ""
 
     let cliCmd = ScopedLauncher.launchCommand(
         port: "8877",
@@ -544,6 +581,116 @@ enum SyntheticFixtures {
     #expect(grid?.cells.count == 78)
     #expect(grid?.cells.filter { $0.state == .missing }.count == 4)
     #expect(grid?.cells.filter { $0.state == .redacted }.count == 3)
+}
+
+@Test func llmSummaryAndExchangeTurnDiff() {
+    let turn1 = Row(
+        id: "t1",
+        session: "s-llm",
+        time: 1_735_640_000_000,
+        host: "api.anthropic.com",
+        method: "POST",
+        path: "/v1/messages",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: "{}",
+        status: 200,
+        duration: 420,
+        client: ClientInfo(app: "Claude Code", process: "claude", pid: 42),
+        requestBytes: 1200,
+        responseBytes: 800,
+        requestState: "json",
+        responseState: "sse-events",
+        query: [],
+        requestHeaders: [KeyValuePair(id: "h1", key: "anthropic-version", value: "2023-06-01")],
+        responseHeaders: [KeyValuePair(id: "rh1", key: "content-type", value: "text/event-stream")],
+        requestBody: .object([
+            "model": .string("claude-sonnet-4-20250514"),
+            "max_tokens": .number(4096),
+            "system": .string("You are helpful."),
+            "tools": .array([.object(["name": .string("Bash")])]),
+            "messages": .array([
+                .object(["role": .string("user"), "content": .string("List files")])
+            ])
+        ]),
+        responseBody: .object([
+            "format": .string("anthropic-sse"),
+            "event_count": .number(7),
+            "model": .string("claude-sonnet-4-20250514"),
+            "stop_reason": .string("tool_use"),
+            "usage": .object([
+                "input_tokens": .number(500),
+                "output_tokens": .number(45),
+                "cache_read_input_tokens": .number(200)
+            ]),
+            "tools_used": .array([.string("Bash")]),
+            "content_blocks": .array([
+                .object(["index": .number(0), "type": .string("text"), "text": .string("Running ls")]),
+                .object(["index": .number(1), "type": .string("tool_use"), "name": .string("Bash")])
+            ])
+        ])
+    )
+
+    let turn2 = Row(
+        id: "t2",
+        session: "s-llm",
+        time: 1_735_640_005_000,
+        host: "api.anthropic.com",
+        method: "POST",
+        path: "/v1/messages",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: "{}",
+        status: 200,
+        duration: 610,
+        client: ClientInfo(app: "Claude Code", process: "claude", pid: 42),
+        requestBytes: 2400,
+        responseBytes: 950,
+        requestState: "json",
+        responseState: "sse-events",
+        query: [],
+        requestHeaders: [
+            KeyValuePair(id: "h1", key: "anthropic-version", value: "2023-06-01"),
+            KeyValuePair(id: "h2", key: "x-request-id", value: "req-2")
+        ],
+        responseHeaders: [KeyValuePair(id: "rh1", key: "content-type", value: "text/event-stream")],
+        requestBody: .object([
+            "model": .string("claude-sonnet-4-20250514"),
+            "max_tokens": .number(4096),
+            "system": .string("You are helpful."),
+            "tools": .array([.object(["name": .string("Bash")]), .object(["name": .string("Read")])]),
+            "messages": .array([
+                .object(["role": .string("user"), "content": .string("List files")]),
+                .object(["role": .string("assistant"), "content": .array([.object(["type": .string("tool_use"), "name": .string("Bash")])])]),
+                .object(["role": .string("user"), "content": .array([.object(["type": .string("tool_result")])])])
+            ])
+        ])
+    )
+
+    let llm = DetailFieldExtractor.llmSummary(for: turn1)
+    #expect(llm != nil)
+    #expect(llm?.model == "claude-sonnet-4-20250514")
+    #expect(llm?.stopReason == "tool_use")
+    #expect(llm?.inputTokens == 500)
+    #expect(llm?.outputTokens == 45)
+    #expect(llm?.cacheReadTokens == 200)
+    #expect(llm?.declaredTools == ["Bash"])
+    #expect(llm?.toolsUsed == ["Bash"])
+    #expect(llm?.assistantPreview?.contains("Running ls") == true)
+
+    let diff = ExchangeDiff.compare(older: turn1, newer: turn2)
+    #expect(diff.requestBytesDelta == 1200)
+    #expect(diff.durationDeltaMs == 190)
+    #expect(diff.llmMessageGrowth == 2)
+    #expect(diff.newLLMMessages.count == 2)
+    #expect(diff.newLLMMessages[0].role == "assistant")
+    #expect(diff.newLLMMessages[1].role == "user")
+    #expect(diff.addedTools == ["Read"])
+    #expect(diff.removedTools.isEmpty)
+    #expect(diff.systemPromptChanged == false)
+    #expect(diff.addedHeaders.contains(where: { $0.key == "x-request-id" }))
 }
 
 @Test func compareRouteDecodingAndDeltaSummary() throws {

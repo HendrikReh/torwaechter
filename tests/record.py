@@ -14,6 +14,29 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.wfile.write(self.path.encode())
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path == '/v1/messages':
+            sse = (
+                'event: message_start\n'
+                'data: {"type":"message_start","message":{"id":"msg_01","model":"claude-sonnet-4-20250514","usage":{"input_tokens":500,"cache_read_input_tokens":200}}}\n\n'
+                'event: content_block_start\n'
+                'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+                'event: content_block_delta\n'
+                'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi there"}}\n\n'
+                'event: content_block_start\n'
+                'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01","name":"Bash"}}\n\n'
+                'event: content_block_delta\n'
+                'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"cmd\\":\\"pwd\\"}"}}\n\n'
+                'event: message_delta\n'
+                'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":33}}\n\n'
+                'event: message_stop\n'
+                'data: {"type":"message_stop"}\n\n'
+            ).encode()
+            self.send_response(200)
+            self.send_header('Content-Type','text/event-stream')
+            self.send_header('Content-Length',str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+            return
         self.send_response(200)
         self.send_header('Content-Type','application/json')
         self.end_headers()
@@ -49,11 +72,13 @@ class Record(unittest.TestCase):
             self.assertEqual(p.returncode,0,err)
             self.assertNotIn('secret_marker',out+err)
 
-    def read(self,p):
+    def read(self,p,expect_redacted=False):
         self.stop(p)
         out = subprocess.check_output(self.cli+['list'],env=self.env,text=True)
-        self.assertNotIn('secret_marker',out)
+        if expect_redacted:
+            self.assertNotIn('secret_marker',out)
         self.assertNotIn(b'612820.gif',self.db.read_bytes())
+        self.assertNotIn(b'secret_marker',self.db.read_bytes())
         return [json.loads(x) for x in out.splitlines()]
 
     def test_http(self):
@@ -67,12 +92,54 @@ class Record(unittest.TestCase):
         conn.request('POST',url+'/json',body,{'Content-Type':'application/json'})
         self.assertEqual(conn.getresponse().read(),body)
         conn.close()
-        rows=self.read(p)
+        rows=self.read(p,expect_redacted=True)
         self.assertEqual(len(rows),2)
         self.assertIn([['cf','first'],['cf','second']],[r['query'][:2] for r in rows])
         self.assertIn('event',str(rows))
         wrong = subprocess.run(self.cli+['list'],env=dict(self.env,TORWAECHTER_PASSPHRASE='another unrelated passphrase'),capture_output=True)
         self.assertNotEqual(wrong.returncode,0)
+
+    def test_default_unredacted_and_redaction_toggle(self):
+        # Default recording has redaction disabled: headers, query params, and JSON/form values are kept in SQLCipher.
+        p=self.start()
+        conn=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=5)
+        url=f'http://127.0.0.1:{self.port}'
+        conn.request('GET',url+'/raw?access_token=secret_marker&url=https://example.test/x',
+                     headers={'Authorization':'Bearer secret_marker','X-Api-Key':'sk-raw-123'})
+        self.assertEqual(conn.getresponse().status,200)
+        body=b'{"max_tokens":4096,"nested":{"password":"secret_marker"}}'
+        conn.request('POST',url+'/raw-json',body,{'Content-Type':'application/json'})
+        self.assertEqual(conn.getresponse().read(),body)
+        conn.close()
+        rows=self.read(p,expect_redacted=False)
+        get_row=next(r for r in rows if r['path']=='/raw')
+        post_row=next(r for r in rows if r['path']=='/raw-json')
+        self.assertIn(['authorization','Bearer secret_marker'],get_row['request']['headers'])
+        self.assertIn(['x-api-key','sk-raw-123'],get_row['request']['headers'])
+        self.assertIn(['set-cookie','session=secret_marker'],get_row['response']['headers'])
+        self.assertIn(['access_token','secret_marker'],get_row['query'])
+        self.assertIn(['url','https://example.test/x'],get_row['query'])
+        self.assertEqual(post_row['request']['body']['max_tokens'],4096)
+        self.assertEqual(post_row['request']['body']['nested']['password'],'secret_marker')
+
+        # Explicitly enabling --redaction masks sensitive headers/query params and withholds Audit JSON values.
+        p2=self.start('--redaction')
+        conn=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=5)
+        conn.request('GET',url+'/masked?access_token=secret_marker',
+                     headers={'Authorization':'Bearer secret_marker'})
+        self.assertEqual(conn.getresponse().status,200)
+        conn.request('POST',url+'/masked-json',body,{'Content-Type':'application/json'})
+        self.assertEqual(conn.getresponse().read(),body)
+        conn.close()
+        self.stop(p2)
+        out=subprocess.check_output(self.cli+['list','--filter','path contains "masked"'],env=self.env,text=True)
+        self.assertNotIn('secret_marker',out)
+        masked_rows=[json.loads(x) for x in out.splitlines()]
+        masked_get=next(r for r in masked_rows if r['path']=='/masked')
+        masked_post=next(r for r in masked_rows if r['path']=='/masked-json')
+        self.assertIn(['authorization','[redacted]'],masked_get['request']['headers'])
+        self.assertIn(['access_token','[redacted]'],masked_get['query'])
+        self.assertEqual(masked_post['request']['body']['max_tokens'],'[withheld]')
 
     def local_tls(self):
         cert = self.dir/'origin.pem'
@@ -215,7 +282,8 @@ class Record(unittest.TestCase):
         c.close()
         rows=self.read(p)
         self.assertNotIn('beacon',str(rows))
-        self.assertNotIn('secret_marker',str(rows))
+        connect_row=next(r for r in rows if r['coverage']=='tls-established')
+        self.assertNotIn('secret_marker',str(connect_row))
         self.assertEqual(sorted(r['coverage'] for r in rows),['inspected','tls-established','tunnel'])
         tunnel=next(r for r in rows if r['coverage']=='tunnel')
         self.assertGreater(tunnel['request']['bytes'],0)
@@ -456,7 +524,7 @@ class Record(unittest.TestCase):
 
     def test_large_and_compressed(self):
         import gzip
-        p=self.start('--profile','developer')
+        p=self.start('--profile','developer','--max-body-kb','256')
         c=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=10)
         body=json.dumps({'note':'x'*20000,'token':'secret_marker'}).encode()
         url=f'http://127.0.0.1:{self.port}/large'
@@ -471,6 +539,38 @@ class Record(unittest.TestCase):
         self.assertEqual(len(rows),2)
         self.assertTrue(any(r['request']['state']=='over-limit' for r in rows))
         self.assertTrue(any((r['request']['body'] or {}).get('note')=='x'*20000 for r in rows))
+
+    def test_reverse_proxy_and_anthropic_sse(self):
+        origin_url=f'http://127.0.0.1:{self.port}'
+        p=self.start('--reverse-upstream',origin_url)
+        c=http.client.HTTPConnection('127.0.0.1',self.proxy,timeout=10)
+        req_body=json.dumps({
+            'model':'claude-sonnet-4-20250514',
+            'max_tokens':1024,
+            'messages':[{'role':'user','content':'hi'}],
+            'tools':[{'name':'Bash'}],
+        }).encode()
+        # Origin-form URI (no scheme/authority), matching ANTHROPIC_BASE_URL=http://127.0.0.1:<port>
+        c.request('POST','/v1/messages',req_body,{'Content-Type':'application/json','x-api-key':'sk-test'})
+        resp=c.getresponse()
+        self.assertEqual(resp.status,200)
+        self.assertIn(b'message_start',resp.read())
+        c.close()
+        rows=self.read(p)
+        self.assertEqual(len(rows),1)
+        row=rows[0]
+        self.assertEqual(row['path'],'/v1/messages')
+        self.assertEqual(row['request']['body']['max_tokens'],1024)
+        self.assertEqual(row['response']['state'],'sse-events')
+        sse_body=row['response']['body']
+        self.assertEqual(sse_body['format'],'anthropic-sse')
+        self.assertEqual(sse_body['model'],'claude-sonnet-4-20250514')
+        self.assertEqual(sse_body['stop_reason'],'tool_use')
+        self.assertEqual(sse_body['usage']['input_tokens'],500)
+        self.assertEqual(sse_body['usage']['output_tokens'],33)
+        self.assertEqual(sse_body['tools_used'],['Bash'])
+        self.assertEqual(sse_body['content_blocks'][0]['text'],'Hi there')
+        self.assertEqual(sse_body['content_blocks'][1]['input']['cmd'],'pwd')
 
     def test_recover_committed_rows(self):
         import time
@@ -497,7 +597,7 @@ class Record(unittest.TestCase):
         c.request('GET',f'http://127.0.0.1:{self.port}/secret_marker?a=secret_marker')
         self.assertEqual(c.getresponse().status,200)
         c.close()
-        self.assertEqual(len(self.read(p)),1)
+        self.assertEqual(len(self.read(p,expect_redacted=True)),1)
 
     def test_client_attribution(self):
         import socket

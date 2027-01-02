@@ -2,7 +2,9 @@ use clap::{Args, ValueEnum};
 use hyper::{HeaderMap, Uri};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::Read;
+use std::{borrow::Cow, io::Read};
+
+pub const DEFAULT_MAX_BODY_KB: u64 = 2048;
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 pub enum Profile {
@@ -16,12 +18,31 @@ pub enum Profile {
 pub struct Policy {
     #[arg(long, value_enum, default_value = "audit")]
     pub profile: Profile,
-    /// Extra header, query or JSON field names to withhold.
+    /// Enable redaction of sensitive headers, credentials, tokens, and audit value withholding.
+    /// Off by default so local encrypted captures retain full unredacted traffic.
+    #[arg(long, default_value_t = false)]
+    pub redaction: bool,
+    /// Extra header, query or JSON field names to withhold (automatically enables redaction).
     #[arg(long, value_delimiter = ',')]
     pub redact: Vec<String>,
-    /// Fields to retain in custom mode. Credential exclusions always win.
+    /// Fields to retain in custom mode. When redaction is enabled, credential exclusions always win.
     #[arg(long, value_delimiter = ',')]
     pub include: Vec<String>,
+    /// Maximum inspected (and decompressed) request/response body size in KiB (default 2048 KiB = 2 MiB).
+    #[arg(long, default_value_t = DEFAULT_MAX_BODY_KB, value_parser = clap::value_parser!(u64).range(64..=16384))]
+    pub max_body_kb: u64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            profile: Profile::Audit,
+            redaction: false,
+            redact: vec![],
+            include: vec![],
+            max_body_kb: DEFAULT_MAX_BODY_KB,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -65,13 +86,27 @@ pub struct Side {
     pub body: Option<Value>,
     pub state: String,
 }
-pub const LIMIT: usize = 256 * 1024;
 const MASK: &str = "[redacted]";
 fn normalized(s: &str) -> String {
     s.chars()
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase()
+}
+fn is_token_counter(k: &str) -> bool {
+    matches!(
+        normalized(k).as_str(),
+        "maxtokens"
+            | "inputtokens"
+            | "outputtokens"
+            | "cachereadinputtokens"
+            | "cachecreationinputtokens"
+            | "prompttokens"
+            | "completiontokens"
+            | "totaltokens"
+            | "thinkingtokens"
+            | "budgettokens"
+    )
 }
 fn sensitive(k: &str) -> bool {
     let n = normalized(k);
@@ -112,13 +147,43 @@ fn sensitive(k: &str) -> bool {
         )
 }
 impl Policy {
+    pub fn redaction_enabled(&self) -> bool {
+        self.redaction || !self.redact.is_empty()
+    }
+    pub fn body_limit(&self) -> usize {
+        (self.max_body_kb.max(64).saturating_mul(1024)) as usize
+    }
+    fn explicitly_redacted(&self, k: &str) -> bool {
+        let norm = normalized(k);
+        self.redact.iter().any(|x| normalized(x) == norm)
+    }
+    fn custom_included(&self, k: &str) -> bool {
+        self.profile != Profile::Custom || self.include.iter().any(|x| x.eq_ignore_ascii_case(k))
+    }
     fn allowed(&self, k: &str) -> bool {
-        !sensitive(k)
-            && !self.redact.iter().any(|x| normalized(x) == normalized(k))
-            && (self.profile != Profile::Custom
-                || self.include.iter().any(|x| x.eq_ignore_ascii_case(k)))
+        if self.redaction_enabled() {
+            !sensitive(k) && !self.explicitly_redacted(k) && self.custom_included(k)
+        } else {
+            self.custom_included(k)
+        }
+    }
+    fn allowed_numeric_token_counter(&self, k: &str) -> bool {
+        is_token_counter(k) && !self.explicitly_redacted(k) && self.custom_included(k)
     }
     pub fn value(&self, k: &str, v: &str) -> String {
+        if !self.redaction_enabled() {
+            return if self.allowed(k) {
+                v.to_owned()
+            } else {
+                MASK.into()
+            };
+        }
+        if self.allowed_numeric_token_counter(k)
+            && !v.is_empty()
+            && v.bytes().all(|b| b.is_ascii_digit())
+        {
+            return v.to_owned();
+        }
         if self.allowed(k)
             && !v.contains("-----BEGIN")
             && !v.to_ascii_lowercase().contains("bearer ")
@@ -142,6 +207,20 @@ impl Policy {
     pub fn headers(&self, h: &HeaderMap) -> Vec<(String, String)> {
         if self.profile == Profile::Metadata {
             return vec![];
+        }
+        if !self.redaction_enabled() {
+            return h
+                .iter()
+                .map(|(name, v)| {
+                    let k = name.as_str();
+                    let val = if self.allowed(k) {
+                        String::from_utf8_lossy(v.as_bytes()).into_owned()
+                    } else {
+                        MASK.into()
+                    };
+                    (k.to_string(), val)
+                })
+                .collect();
         }
         h.iter()
             .map(|(name, v)| {
@@ -172,10 +251,13 @@ impl Policy {
             .collect()
     }
     fn clean(&self, v: &mut Value) {
+        if !self.redaction_enabled() && self.profile != Profile::Custom {
+            return;
+        }
         match v {
             Value::Object(m) => {
                 for (k, x) in m {
-                    if self.allowed(k) {
+                    if self.allowed(k) || (x.is_number() && self.allowed_numeric_token_counter(k)) {
                         self.clean(x)
                     } else {
                         *x = Value::String(MASK.into())
@@ -188,9 +270,10 @@ impl Policy {
                 }
             }
             Value::String(s)
-                if s.contains("-----BEGIN")
-                    || s.to_ascii_lowercase().contains("bearer ")
-                    || s.contains("://") =>
+                if self.redaction_enabled()
+                    && (s.contains("-----BEGIN")
+                        || s.to_ascii_lowercase().contains("bearer ")
+                        || s.contains("://")) =>
             {
                 *s = MASK.into()
             }
@@ -198,13 +281,14 @@ impl Policy {
         }
     }
     pub fn finish(&self, side: &mut Side, buf: &[u8], kind: &str, encoding: &str, complete: bool) {
+        let limit = self.body_limit();
         side.state = if !complete {
             "interrupted"
         } else if side.bytes == 0 {
             "empty"
         } else if self.profile == Profile::Metadata {
             "withheld"
-        } else if side.bytes > LIMIT as u64 {
+        } else if side.bytes > limit as u64 {
             "over-limit"
         } else {
             "withheld"
@@ -213,19 +297,10 @@ impl Policy {
         if side.state != "withheld" || self.profile == Profile::Metadata {
             return;
         }
-        let mut decoded = Vec::new();
-        let data = match encoding {
-            "gzip" => {
-                let mut reader = flate2::read::MultiGzDecoder::new(buf).take(LIMIT as u64 + 1);
-                if reader.read_to_end(&mut decoded).is_err() || decoded.len() > LIMIT {
-                    side.state = "decode-failed-or-over-limit".into();
-                    return;
-                }
-                &decoded[..]
-            }
-            "" | "identity" => buf,
-            _ => {
-                side.state = "unsupported-encoding".into();
+        let data = match decode_body(buf, encoding, limit) {
+            Ok(bytes) => bytes,
+            Err(state) => {
+                side.state = state.into();
                 return;
             }
         };
@@ -233,9 +308,9 @@ impl Policy {
         if mime == "text/event-stream" || mime.starts_with("application/grpc") {
             let sse = mime == "text/event-stream";
             side.body = if sse {
-                crate::stream::sse(data)
+                crate::stream::sse(&data, self.redaction_enabled())
             } else {
-                crate::stream::grpc(data)
+                crate::stream::grpc(&data)
             };
             side.state = if side.body.is_none() {
                 "invalid-stream"
@@ -246,23 +321,59 @@ impl Policy {
             }
             .into();
         } else if (mime == "application/json" || mime.ends_with("+json"))
-            && let Ok(mut v) = serde_json::from_slice::<Value>(data)
+            && let Ok(mut v) = serde_json::from_slice::<Value>(&data)
             && (v.is_object() || v.is_array())
         {
             self.clean(&mut v);
-            if self.profile == Profile::Audit {
+            if self.profile == Profile::Audit && self.redaction_enabled() {
                 shape(&mut v);
             }
             side.body = Some(v);
             side.state = "json".into()
-        } else if mime == "application/x-www-form-urlencoded" && self.profile != Profile::Audit {
+        } else if mime == "application/x-www-form-urlencoded"
+            && (self.profile != Profile::Audit || !self.redaction_enabled())
+        {
             side.body = Some(Value::Array(
-                url::form_urlencoded::parse(data)
+                url::form_urlencoded::parse(&data)
                     .map(|(k, v)| serde_json::json!([k, self.value(&k, &v)]))
                     .collect(),
             ));
             side.state = "form".into()
         }
+    }
+}
+
+fn read_bounded<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, &'static str> {
+    let mut decoded = Vec::new();
+    let mut limited = reader.by_ref().take(limit as u64 + 1);
+    if limited.read_to_end(&mut decoded).is_err() || decoded.len() > limit {
+        return Err("decode-failed-or-over-limit");
+    }
+    Ok(decoded)
+}
+
+fn decode_body<'a>(
+    buf: &'a [u8],
+    encoding: &str,
+    limit: usize,
+) -> Result<Cow<'a, [u8]>, &'static str> {
+    match encoding.trim() {
+        "" | "identity" => Ok(Cow::Borrowed(buf)),
+        "gzip" | "x-gzip" => {
+            read_bounded(flate2::read::MultiGzDecoder::new(buf), limit).map(Cow::Owned)
+        }
+        "deflate" => read_bounded(flate2::read::ZlibDecoder::new(buf), limit)
+            .or_else(|_| read_bounded(flate2::read::DeflateDecoder::new(buf), limit))
+            .map(Cow::Owned),
+        "br" => {
+            read_bounded(brotli_decompressor::Decompressor::new(buf, 4096), limit).map(Cow::Owned)
+        }
+        "zstd" => {
+            let decoder = ruzstd::decoding::StreamingDecoder::new(buf)
+                .map_err(|_| "decode-failed-or-over-limit")?;
+            read_bounded(decoder, limit).map(Cow::Owned)
+        }
+        _ => Err("unsupported-encoding"),
     }
 }
 fn shape(v: &mut Value) {
@@ -275,12 +386,128 @@ fn shape(v: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyper::header::{HeaderName, HeaderValue};
+
     #[test]
-    fn custom_cannot_reenable_tokens() {
+    fn default_redaction_is_off() {
+        let p = Policy::default();
+        assert!(!p.redaction_enabled());
+        assert_eq!(p.body_limit(), 2048 * 1024);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("authorization"),
+            HeaderValue::from_static("Bearer raw-secret"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-api-key"),
+            HeaderValue::from_static("sk-test-123"),
+        );
+        let captured = p.headers(&headers);
+        assert!(captured.contains(&("authorization".into(), "Bearer raw-secret".into())));
+        assert!(captured.contains(&("x-api-key".into(), "sk-test-123".into())));
+
+        let mut row = Exchange::default();
+        p.target(
+            &"/?access_token=tok123&url=https://example.test/a"
+                .parse()
+                .unwrap(),
+            &mut row,
+        );
+        assert_eq!(row.query[0], ("access_token".into(), "tok123".into()));
+        assert_eq!(
+            row.query[1],
+            ("url".into(), "https://example.test/a".into())
+        );
+
+        let payload = br#"{"max_tokens":4096,"password":"raw","endpoint":"https://api.test"}"#;
+        let mut side = Side {
+            bytes: payload.len() as u64,
+            ..Default::default()
+        };
+        p.finish(&mut side, payload, "application/json", "", true);
+        assert_eq!(side.state, "json");
+        let body = side.body.unwrap();
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["password"], "raw");
+        assert_eq!(body["endpoint"], "https://api.test");
+
+        let form = b"token=abc&note=hello";
+        let mut form_side = Side {
+            bytes: form.len() as u64,
+            ..Default::default()
+        };
+        p.finish(
+            &mut form_side,
+            form,
+            "application/x-www-form-urlencoded",
+            "",
+            true,
+        );
+        assert_eq!(form_side.state, "form");
+        assert_eq!(
+            form_side.body.unwrap(),
+            serde_json::json!([["token", "abc"], ["note", "hello"]])
+        );
+    }
+
+    #[test]
+    fn redaction_toggle_masks_sensitive_and_shapes_audit() {
+        let p = Policy {
+            profile: Profile::Audit,
+            redaction: true,
+            ..Default::default()
+        };
+        assert!(p.redaction_enabled());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("authorization"),
+            HeaderValue::from_static("Bearer raw-secret"),
+        );
+        headers.insert(
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_static("application/json"),
+        );
+        let captured = p.headers(&headers);
+        assert!(captured.contains(&("authorization".into(), "[redacted]".into())));
+        assert!(captured.contains(&("content-type".into(), "application/json".into())));
+
+        let payload = br#"{"max_tokens":4096,"note":"hello"}"#;
+        let mut side = Side {
+            bytes: payload.len() as u64,
+            ..Default::default()
+        };
+        p.finish(&mut side, payload, "application/json", "", true);
+        assert_eq!(side.state, "json");
+        let body = side.body.unwrap();
+        assert_eq!(body["max_tokens"], "[withheld]");
+        assert_eq!(body["note"], "[withheld]");
+
+        let form = b"token=abc&note=hello";
+        let mut form_side = Side {
+            bytes: form.len() as u64,
+            ..Default::default()
+        };
+        p.finish(
+            &mut form_side,
+            form,
+            "application/x-www-form-urlencoded",
+            "",
+            true,
+        );
+        assert_eq!(form_side.state, "withheld");
+        assert!(form_side.body.is_none());
+    }
+
+    #[test]
+    fn custom_cannot_reenable_tokens_when_redaction_enabled() {
         let p = Policy {
             profile: Profile::Custom,
+            redaction: true,
             redact: vec!["mine".into()],
             include: vec!["token".into(), "a".into(), "mine".into()],
+            ..Default::default()
         };
         let mut row = Exchange::default();
         p.target(
@@ -293,5 +520,78 @@ mod tests {
         assert_eq!(row.query[0].1, "1");
         assert_eq!(row.query[4].1, "");
         assert!(!serde_json::to_string(&row).unwrap().contains("hidden"));
+    }
+
+    #[test]
+    fn custom_without_redaction_allows_explicit_include() {
+        let p = Policy {
+            profile: Profile::Custom,
+            redaction: false,
+            redact: vec![],
+            include: vec!["token".into(), "a".into()],
+            ..Default::default()
+        };
+        let mut row = Exchange::default();
+        p.target(&"/?a=1&token=kept&b=masked".parse().unwrap(), &mut row);
+        assert_eq!(row.query[0], ("a".into(), "1".into()));
+        assert_eq!(row.query[1], ("token".into(), "kept".into()));
+        assert_eq!(row.query[2], ("b".into(), "[redacted]".into()));
+    }
+
+    #[test]
+    fn token_counters_preserved_when_redaction_enabled() {
+        let p = Policy {
+            profile: Profile::Developer,
+            redaction: true,
+            ..Default::default()
+        };
+        let payload = br#"{"max_tokens":4096,"usage":{"input_tokens":1200,"output_tokens":350,"cache_read_input_tokens":800},"access_token":"secret","input_tokens":"not-a-number"}"#;
+        let mut side = Side {
+            bytes: payload.len() as u64,
+            ..Default::default()
+        };
+        p.finish(&mut side, payload, "application/json", "", true);
+        let body = side.body.unwrap();
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["usage"]["input_tokens"], 1200);
+        assert_eq!(body["usage"]["output_tokens"], 350);
+        assert_eq!(body["usage"]["cache_read_input_tokens"], 800);
+        assert_eq!(body["access_token"], "[redacted]");
+        assert_eq!(body["input_tokens"], "[redacted]");
+    }
+
+    #[test]
+    fn decodes_deflate_brotli_and_zstd() {
+        let p = Policy::default();
+        let vectors: &[(&str, &[u8])] = &[
+            (
+                "deflate",
+                &[
+                    120, 156, 171, 86, 202, 207, 86, 178, 42, 41, 42, 77, 173, 5, 0, 22, 227, 4, 17,
+                ],
+            ),
+            (
+                "br",
+                &[
+                    15, 5, 128, 123, 34, 111, 107, 34, 58, 116, 114, 117, 101, 125, 3,
+                ],
+            ),
+            (
+                "zstd",
+                &[
+                    40, 181, 47, 253, 4, 88, 89, 0, 0, 123, 34, 111, 107, 34, 58, 116, 114, 117,
+                    101, 125, 106, 190, 19, 199,
+                ],
+            ),
+        ];
+        for (enc, bytes) in vectors {
+            let mut side = Side {
+                bytes: bytes.len() as u64,
+                ..Default::default()
+            };
+            p.finish(&mut side, bytes, "application/json", enc, true);
+            assert_eq!(side.state, "json", "encoding {enc} failed");
+            assert_eq!(side.body.unwrap()["ok"], true);
+        }
     }
 }

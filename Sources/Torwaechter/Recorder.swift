@@ -18,6 +18,7 @@ import SwiftUI
     @Published var filter = ""
     @Published var error = ""
     @Published var profile = UserDefaults.standard.string(forKey: "defaultProfile") ?? "audit"
+    @Published var redactionEnabled = UserDefaults.standard.bool(forKey: "defaultRedaction")
     @Published var appLabel = ""
     @Published var rootURL: URL?
     @Published var expires: Date?
@@ -26,6 +27,8 @@ import SwiftUI
     @Published var include = ""
     @Published var hosts = ""
     @Published var port = "8877"
+    @Published var proxyMode: ProxyMode = .forward
+    @Published var reverseUpstream = "https://api.anthropic.com"
     @Published var certMode: CertMode = .ca
     @Published var tunnelWithoutUA = ""
     @Published var selectedPreset: LaunchPresetKind = .claudeDesktop
@@ -61,6 +64,9 @@ import SwiftUI
         hosts = config.hosts
         certMode = config.certMode
         tunnelWithoutUA = config.tunnelWithoutUA
+        if preset == .claudeDesktop {
+            proxyMode = .forward
+        }
     }
 
     var current: Row? {
@@ -101,16 +107,22 @@ import SwiftUI
     var scopedLaunchCommand: String {
         ScopedLauncher.launchCommand(
             port: port,
-            certPath: hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : rootURL?.path,
+            certPath: proxyMode == .reverse || hosts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : rootURL?.path,
             certMode: certMode,
             preset: selectedPreset,
-            customTarget: customTargetPath
+            customTarget: customTargetPath,
+            proxyMode: proxyMode
         )
     }
 
     func loadProfile(for label: String) {
         let defaults = UserDefaults.standard
         profile = defaults.string(forKey: "profile." + label) ?? defaults.string(forKey: "defaultProfile") ?? "audit"
+        if let savedRedaction = defaults.object(forKey: "redaction." + label) as? Bool {
+            redactionEnabled = savedRedaction
+        } else {
+            redactionEnabled = defaults.bool(forKey: "defaultRedaction")
+        }
         redactions = defaults.string(forKey: "redact." + label) ?? defaults.string(forKey: "defaultRedact") ?? ""
         include = defaults.string(forKey: "include." + label) ?? defaults.string(forKey: "defaultInclude") ?? ""
     }
@@ -118,6 +130,7 @@ import SwiftUI
     func rememberProfile() {
         let defaults = UserDefaults.standard
         defaults.set(profile, forKey: appLabel.isEmpty ? "defaultProfile" : "profile." + appLabel)
+        defaults.set(redactionEnabled, forKey: appLabel.isEmpty ? "defaultRedaction" : "redaction." + appLabel)
         defaults.set(redactions, forKey: appLabel.isEmpty ? "defaultRedact" : "redact." + appLabel)
         defaults.set(include, forKey: appLabel.isEmpty ? "defaultInclude" : "include." + appLabel)
     }
@@ -134,8 +147,18 @@ import SwiftUI
 
     func buildRecordArguments(certURL: URL?) -> [String] {
         var args = ["record", "--port", port, "--profile", profile, "--live-progress"]
-        if !redactions.isEmpty { args += ["--redact", redactions] }
+        if redactionEnabled {
+            args.append("--redaction")
+            let trimmedRedactions = redactions.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedRedactions.isEmpty { args += ["--redact", trimmedRedactions] }
+        }
         if profile == "custom" && !include.isEmpty { args += ["--include", include] }
+        if proxyMode == .reverse {
+            let trimmedUpstream = reverseUpstream.trimmingCharacters(in: .whitespacesAndNewlines)
+            let upstream = trimmedUpstream.isEmpty ? "https://api.anthropic.com" : trimmedUpstream
+            args += ["--reverse-upstream", upstream]
+            return args
+        }
         let trimmedHosts = hosts.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedHosts.isEmpty {
             args += ["--inspect", trimmedHosts]
@@ -166,7 +189,11 @@ import SwiftUI
             directSockets = nil
             let trimmedHosts = hosts.trimmingCharacters(in: .whitespacesAndNewlines)
             let certURL: URL?
-            if !trimmedHosts.isEmpty {
+            if proxyMode == .reverse {
+                certURL = nil
+                let upstream = reverseUpstream.trimmingCharacters(in: .whitespacesAndNewlines)
+                message = "Reverse proxy → \(upstream.isEmpty ? "https://api.anthropic.com" : upstream) · No cert needed"
+            } else if !trimmedHosts.isEmpty {
                 let root = Engine.directory.appending(path: UUID().uuidString + ".pem")
                 rootURL = root
                 expires = Date().addingTimeInterval(86400)

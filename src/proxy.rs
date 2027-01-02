@@ -1,6 +1,6 @@
 use crate::{
     Record,
-    policy::{ClientInfo, Exchange, LIMIT, Policy, Profile, Side},
+    policy::{ClientInfo, Exchange, Policy, Profile, Side},
     store::{Store, now},
     tls,
     tunnel::{self, Phase},
@@ -154,6 +154,59 @@ impl InFlightRegistry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReverseUpstream {
+    scheme: String,
+    authority: Authority,
+    base_path: String,
+    display: String,
+}
+
+fn parse_reverse_upstream(raw: &str, listen_port: u16) -> Result<ReverseUpstream> {
+    let trimmed = raw.trim();
+    let uri: Uri = trimmed
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid --reverse-upstream URL"))?;
+    let scheme = uri
+        .scheme_str()
+        .ok_or_else(|| anyhow::anyhow!("--reverse-upstream requires an https:// origin"))?;
+    let authority = uri
+        .authority()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("--reverse-upstream requires a host authority"))?;
+    ensure!(
+        !authority.as_str().contains('@'),
+        "--reverse-upstream must not contain userinfo"
+    );
+    ensure!(
+        uri.query().is_none(),
+        "--reverse-upstream must not include a query string"
+    );
+    let default_port = match scheme {
+        "https" => 443,
+        "http" => {
+            ensure!(
+                is_loopback_host(authority.host()),
+                "--reverse-upstream only allows http:// for loopback lab origins; use https:// for remote upstreams"
+            );
+            80
+        }
+        _ => anyhow::bail!("--reverse-upstream scheme must be https (or loopback http)"),
+    };
+    ensure!(
+        !loops_to_proxy(&authority, default_port, listen_port),
+        "--reverse-upstream must not point back to Torwächter's own listening port"
+    );
+    let base_path = uri.path().trim_end_matches('/').to_owned();
+    let display = format!("{scheme}://{authority}{base_path}");
+    Ok(ReverseUpstream {
+        scheme: scheme.to_owned(),
+        authority,
+        base_path,
+        display,
+    })
+}
+
 #[derive(Clone)]
 struct Proxy {
     client: Client<HttpsConnector<HttpConnector>, Wire>,
@@ -161,6 +214,7 @@ struct Proxy {
     policy: Arc<Policy>,
     targets: Vec<String>,
     tunnel_without_user_agent: Vec<String>,
+    reverse_upstream: Option<ReverseUpstream>,
     schema: Option<prost_reflect::DescriptorPool>,
     tls: Option<TlsAcceptor>,
     tx: SyncSender<Exchange>,
@@ -249,7 +303,9 @@ impl Body for Tap {
             } else {
                 self.pending.add_outbound(len);
             }
-            if self.policy.profile != Profile::Metadata && self.bytes <= LIMIT as u64 {
+            if self.policy.profile != Profile::Metadata
+                && self.bytes <= self.policy.body_limit() as u64
+            {
                 self.buf.extend_from_slice(data)
             }
         }
@@ -433,6 +489,36 @@ impl Proxy {
                 .scheme("https")
                 .authority(authority)
                 .path_and_query(path)
+                .build()
+            else {
+                return Ok(reply(400));
+            };
+            *req.uri_mut() = uri;
+        } else if req.uri().scheme_str().is_none()
+            && let Some(upstream) = &self.reverse_upstream
+        {
+            let suffix = req
+                .uri()
+                .path_and_query()
+                .map(|pq| pq.as_str())
+                .unwrap_or("/");
+            let combined = if upstream.base_path.is_empty() {
+                if suffix.starts_with('/') {
+                    suffix.to_owned()
+                } else {
+                    format!("/{suffix}")
+                }
+            } else if suffix == "/" {
+                upstream.base_path.clone()
+            } else if suffix.starts_with('/') {
+                format!("{}{suffix}", upstream.base_path)
+            } else {
+                format!("{}/{suffix}", upstream.base_path)
+            };
+            let Ok(uri) = Uri::builder()
+                .scheme(upstream.scheme.as_str())
+                .authority(upstream.authority.clone())
+                .path_and_query(combined)
                 .build()
             else {
                 return Ok(reply(400));
@@ -756,6 +842,11 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
     let result = runtime.block_on(async {
         let listener = TcpListener::bind(("127.0.0.1", cfg.port)).await?;
         let port = listener.local_addr()?.port();
+        let reverse_upstream = cfg
+            .reverse_upstream
+            .as_deref()
+            .map(|raw| parse_reverse_upstream(raw, port))
+            .transpose()?;
         let connector = connector(cfg.upstream_ca)?;
         let (shutdown, phase) = watch::channel(Phase::Running);
         let settle = cfg
@@ -764,6 +855,7 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
             .map(crate::settle::Tracker::start)
             .transpose()?;
         let inflight = InFlightRegistry::default();
+        let reverse_display = reverse_upstream.as_ref().map(|u| u.display.clone());
         let proxy = Proxy {
             settle,
             phase,
@@ -773,6 +865,7 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
             policy: Arc::new(cfg.policy),
             targets: cfg.inspect,
             tunnel_without_user_agent: cfg.tunnel_without_user_agent,
+            reverse_upstream,
             tls,
             tx,
             loss: loss.clone(),
@@ -809,7 +902,14 @@ pub fn run(mut db: Store, cfg: Record) -> Result<()> {
         tokio::pin!(stop);
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        println!("{}", serde_json::json!({"port":port,"session":session}));
+        if let Some(upstream) = &reverse_display {
+            println!(
+                "{}",
+                serde_json::json!({"port": port, "session": session, "reverse_upstream": upstream})
+            );
+        } else {
+            println!("{}", serde_json::json!({"port": port, "session": session}));
+        }
         loop {
             let conn = tokio::select! {
                 _ = &mut stop => break,
@@ -948,5 +1048,25 @@ mod tests {
         assert!(slots.clone().try_acquire_owned().is_err());
         drop(upgraded);
         assert!(slots.clone().try_acquire_owned().is_ok());
+    }
+
+    #[test]
+    fn reverse_upstream_validation() {
+        let ok = parse_reverse_upstream("https://api.anthropic.com/", 8877).unwrap();
+        assert_eq!(ok.scheme, "https");
+        assert_eq!(ok.authority.as_str(), "api.anthropic.com");
+        assert_eq!(ok.base_path, "");
+        assert_eq!(ok.display, "https://api.anthropic.com");
+
+        let with_prefix = parse_reverse_upstream("https://api.example.test/v1/", 8877).unwrap();
+        assert_eq!(with_prefix.base_path, "/v1");
+
+        let lab = parse_reverse_upstream("http://127.0.0.1:9999", 8877).unwrap();
+        assert_eq!(lab.scheme, "http");
+
+        assert!(parse_reverse_upstream("http://api.anthropic.com", 8877).is_err());
+        assert!(parse_reverse_upstream("https://user@api.anthropic.com", 8877).is_err());
+        assert!(parse_reverse_upstream("https://api.anthropic.com?foo=1", 8877).is_err());
+        assert!(parse_reverse_upstream("http://127.0.0.1:8877", 8877).is_err());
     }
 }

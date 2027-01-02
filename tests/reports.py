@@ -35,8 +35,9 @@ with tempfile.TemporaryDirectory() as tmp:
         startup = json.loads(rec.stdout.readline())
         rec_session = startup['session']
         conn = http.client.HTTPConnection('127.0.0.1', startup['port'], timeout=5)
-        conn.request('GET', f'http://127.0.0.1:{server.server_port}/client-export-check')
-        assert conn.getresponse().read() == b'/client-export-check'
+        conn.request('GET', f'http://127.0.0.1:{server.server_port}/client-export-check?token=raw-export-tok',
+                     headers={'Authorization': 'Bearer raw-export-secret'})
+        assert conn.getresponse().read() == b'/client-export-check?token=raw-export-tok'
         conn.close()
         rec.send_signal(signal.SIGINT)
         _, err = rec.communicate(timeout=10)
@@ -46,12 +47,23 @@ with tempfile.TemporaryDirectory() as tmp:
         server.server_close()
     recorded = [json.loads(x) for x in cli('list','--session',rec_session).splitlines()]
     assert len(recorded) == 1 and recorded[0]['client']['pid'] == os.getpid()
+    assert ['authorization', 'Bearer raw-export-secret'] in recorded[0]['request']['headers']
+    assert ['token', 'raw-export-tok'] in recorded[0]['query']
     for fmt in ['json','jsonl','csv','har','html']:
         out = root/('client-stripped.'+fmt)
         cli('export','--session',rec_session,'--format',fmt,'--keep-routes','--out',out)
         raw = out.read_text()
         assert '"client"' not in raw, f'client leaked in {fmt}: {raw}'
         assert str(os.getpid()) not in raw, f'pid leaked in {fmt}: {raw}'
+        assert 'raw-export-secret' not in raw, f'header secret leaked in {fmt}: {raw}'
+        assert 'raw-export-tok' not in raw, f'query secret leaked in {fmt}: {raw}'
+    preview_raw = json.loads(cli('export','--session',rec_session,'--format','json','--unredacted'))
+    assert preview_raw['unredacted'] is True and preview_raw['retains_local_record'] is True
+    for fmt in ['json', 'har']:
+        out = root/('unredacted.'+fmt)
+        cli('export','--session',rec_session,'--format',fmt,'--unredacted','--out',out)
+        raw = out.read_text()
+        assert 'raw-export-secret' in raw and 'raw-export-tok' in raw, f'missing unredacted fields in {fmt}'
     arch = root/'client-preserved.archive'
     cli('export','--session',rec_session,'--format','archive','--out',arch)
     restored_session = cli('import',arch,'--format','archive').strip()

@@ -78,7 +78,170 @@ struct FingerprintingGridSummary: Sendable, Equatable {
     let cells: [BaselineGridItem]
 }
 
+struct LLMExchangeSummary: Sendable, Equatable {
+    let format: String
+    let model: String?
+    let stopReason: String?
+    let inputTokens: Int?
+    let outputTokens: Int?
+    let cacheReadTokens: Int?
+    let cacheCreationTokens: Int?
+    let messageCount: Int?
+    let systemChars: Int?
+    let declaredTools: [String]
+    let toolsUsed: [String]
+    let eventCount: Int?
+    let assistantPreview: String?
+
+    var hasUsage: Bool {
+        inputTokens != nil || outputTokens != nil || cacheReadTokens != nil || cacheCreationTokens != nil
+    }
+}
+
 enum DetailFieldExtractor {
+    private static func intValue(_ value: JSONValue?) -> Int? {
+        guard case .number(let n) = value else { return nil }
+        return Int(n)
+    }
+
+    private static func stringValue(_ value: JSONValue?) -> String? {
+        guard case .string(let s) = value, !s.isEmpty else { return nil }
+        return s
+    }
+
+    static func llmSummary(for row: Row) -> LLMExchangeSummary? {
+        var format = ""
+        var modelName: String?
+        var stopReason: String?
+        var inputTokens: Int?
+        var outputTokens: Int?
+        var cacheReadTokens: Int?
+        var cacheCreationTokens: Int?
+        var messageCount: Int?
+        var systemChars: Int?
+        var declaredTools: [String] = []
+        var toolsUsed: [String] = []
+        var eventCount: Int?
+        var assistantPreview: String?
+
+        if case .object(let req) = row.requestBody {
+            let looksLikeLLM = req["messages"] != nil && (req["model"] != nil || row.path.contains("/messages") || row.path.contains("/chat/completions"))
+            if looksLikeLLM {
+                format = row.path.contains("/chat/completions") ? "openai-request" : "anthropic-messages"
+                modelName = stringValue(req["model"])
+                if case .array(let msgs) = req["messages"] {
+                    messageCount = msgs.count
+                }
+                if let sys = req["system"] {
+                    switch sys {
+                    case .string(let s):
+                        systemChars = s.count
+                    case .array(let arr):
+                        var total = 0
+                        for item in arr {
+                            if case .object(let obj) = item, case .string(let text) = obj["text"] {
+                                total += text.count
+                            }
+                        }
+                        if total > 0 { systemChars = total }
+                    default:
+                        break
+                    }
+                }
+                if case .array(let tools) = req["tools"] {
+                    for tool in tools {
+                        if case .object(let obj) = tool {
+                            if let name = stringValue(obj["name"]) {
+                                declaredTools.append(name)
+                            } else if case .object(let fn) = obj["function"], let name = stringValue(fn["name"]) {
+                                declaredTools.append(name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if case .object(let resp) = row.responseBody {
+            let respFormat = stringValue(resp["format"])
+            if respFormat == "anthropic-sse" || respFormat == "openai-sse" {
+                format = respFormat ?? format
+                modelName = stringValue(resp["model"]) ?? modelName
+                stopReason = stringValue(resp["stop_reason"]) ?? stopReason
+                eventCount = intValue(resp["event_count"])
+                if case .object(let usage) = resp["usage"] {
+                    inputTokens = intValue(usage["input_tokens"]) ?? intValue(usage["prompt_tokens"]) ?? inputTokens
+                    outputTokens = intValue(usage["output_tokens"]) ?? intValue(usage["completion_tokens"]) ?? outputTokens
+                    cacheReadTokens = intValue(usage["cache_read_input_tokens"]) ?? cacheReadTokens
+                    cacheCreationTokens = intValue(usage["cache_creation_input_tokens"]) ?? cacheCreationTokens
+                }
+                if case .array(let used) = resp["tools_used"] {
+                    toolsUsed = used.compactMap { stringValue($0) }
+                }
+                if case .array(let blocks) = resp["content_blocks"] {
+                    var pieces: [String] = []
+                    for block in blocks {
+                        if case .object(let obj) = block {
+                            if let text = stringValue(obj["text"]) {
+                                pieces.append(text)
+                            } else if stringValue(obj["type"]) == "tool_use", let name = stringValue(obj["name"]) {
+                                pieces.append("[tool_use: \(name)]")
+                            }
+                        }
+                    }
+                    if !pieces.isEmpty {
+                        assistantPreview = String(pieces.joined(separator: "\n").prefix(600))
+                    }
+                } else if let text = stringValue(resp["text"]) {
+                    assistantPreview = String(text.prefix(600))
+                }
+            } else if resp["usage"] != nil && (resp["content"] != nil || resp["choices"] != nil) {
+                if format.isEmpty { format = "llm-json" }
+                modelName = stringValue(resp["model"]) ?? modelName
+                stopReason = stringValue(resp["stop_reason"]) ?? stopReason
+                if case .object(let usage) = resp["usage"] {
+                    inputTokens = intValue(usage["input_tokens"]) ?? intValue(usage["prompt_tokens"]) ?? inputTokens
+                    outputTokens = intValue(usage["output_tokens"]) ?? intValue(usage["completion_tokens"]) ?? outputTokens
+                    cacheReadTokens = intValue(usage["cache_read_input_tokens"]) ?? cacheReadTokens
+                    cacheCreationTokens = intValue(usage["cache_creation_input_tokens"]) ?? cacheCreationTokens
+                }
+                if case .array(let blocks) = resp["content"] {
+                    var pieces: [String] = []
+                    for block in blocks {
+                        if case .object(let obj) = block {
+                            if stringValue(obj["type"]) == "tool_use", let name = stringValue(obj["name"]) {
+                                if !toolsUsed.contains(name) { toolsUsed.append(name) }
+                                pieces.append("[tool_use: \(name)]")
+                            } else if let text = stringValue(obj["text"]) {
+                                pieces.append(text)
+                            }
+                        }
+                    }
+                    if !pieces.isEmpty {
+                        assistantPreview = String(pieces.joined(separator: "\n").prefix(600))
+                    }
+                }
+            }
+        }
+
+        guard !format.isEmpty else { return nil }
+        return LLMExchangeSummary(
+            format: format,
+            model: modelName,
+            stopReason: stopReason,
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+            cacheReadTokens: cacheReadTokens,
+            cacheCreationTokens: cacheCreationTokens,
+            messageCount: messageCount,
+            systemChars: systemChars,
+            declaredTools: declaredTools,
+            toolsUsed: toolsUsed,
+            eventCount: eventCount,
+            assistantPreview: assistantPreview
+        )
+    }
+
     static func classify(value: String) -> FieldCaptureStatus {
         if value == "[redacted]" { return .redacted }
         if value == "[withheld]" { return .withheld }
@@ -268,6 +431,10 @@ private struct WhatLeftTabView: View {
         DetailFieldExtractor.fingerprintingGrid(for: row)
     }
 
+    private var llmSummary: LLMExchangeSummary? {
+        DetailFieldExtractor.llmSummary(for: row)
+    }
+
     private var isFailureTier: Bool {
         row.visibilityTier == .tlsFailed || row.visibilityTier == .tunnelError
     }
@@ -277,6 +444,10 @@ private struct WhatLeftTabView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if isFailureTier {
                     FailureHighlightCard(row: row, onViewFailureEvidence: onViewFailureEvidence)
+                }
+
+                if let llm = llmSummary {
+                    LLMSummaryCard(summary: llm)
                 }
 
                 if !row.findings.isEmpty {
@@ -366,6 +537,124 @@ private struct WhatLeftTabView: View {
             }
             .padding(14)
         }
+    }
+}
+
+private struct LLMSummaryCard: View {
+    let summary: LLMExchangeSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Label("LLM API Summary", systemImage: "sparkles")
+                    .font(.subheadline.bold())
+                Spacer()
+                if let model = summary.model {
+                    Text(model)
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
+                }
+                if let stop = summary.stopReason {
+                    Text(stop)
+                        .font(.caption2.monospaced())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if summary.hasUsage {
+                HStack(spacing: 8) {
+                    if let input = summary.inputTokens {
+                        TokenPill(label: "In", count: input, color: .blue)
+                    }
+                    if let output = summary.outputTokens {
+                        TokenPill(label: "Out", count: output, color: .green)
+                    }
+                    if let cacheRead = summary.cacheReadTokens, cacheRead > 0 {
+                        TokenPill(label: "Cache R", count: cacheRead, color: .purple)
+                    }
+                    if let cacheWrite = summary.cacheCreationTokens, cacheWrite > 0 {
+                        TokenPill(label: "Cache W", count: cacheWrite, color: .orange)
+                    }
+                    Spacer()
+                }
+            }
+
+            HStack(spacing: 12) {
+                if let msgs = summary.messageCount {
+                    Label("\(msgs) messages", systemImage: "bubble.left.and.bubble.right")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let sys = summary.systemChars {
+                    Label("System: \(sys) chars", systemImage: "doc.plaintext")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if !summary.declaredTools.isEmpty {
+                    Label("\(summary.declaredTools.count) tools", systemImage: "wrench.and.screwdriver")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let events = summary.eventCount {
+                    Label("\(events) SSE events", systemImage: "waveform.path")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !summary.toolsUsed.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Tools invoked:")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(summary.toolsUsed, id: \.self) { tool in
+                        Text(tool)
+                            .font(.caption2.monospaced().weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            if let preview = summary.assistantPreview, !preview.isEmpty {
+                Text(preview)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .lineLimit(8)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(tint: .accentColor, padding: 12)
+    }
+}
+
+private struct TokenPill: View {
+    let label: String
+    let count: Int
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(color)
+            Text("\(count)")
+                .font(.caption2.monospacedDigit())
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.12), in: Capsule())
     }
 }
 

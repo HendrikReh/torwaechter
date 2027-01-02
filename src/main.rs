@@ -110,6 +110,10 @@ pub struct Record {
     /// Use only this trusted public root for lab origins instead of public roots.
     #[arg(long)]
     upstream_ca: Option<PathBuf>,
+    /// Optional upstream origin (e.g. https://api.anthropic.com) for zero-cert reverse-proxy mode
+    /// (such as ANTHROPIC_BASE_URL=http://127.0.0.1:8877). Upstream TLS is still strictly verified.
+    #[arg(long)]
+    reverse_upstream: Option<String>,
     /// Local protobuf FileDescriptorSet, including imports.
     #[arg(long)]
     grpc_schema: Option<PathBuf>,

@@ -10,7 +10,9 @@ anyhow = "1"
 csv = "1"
 wasmi = { version = "0.46", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }
+brotli-decompressor = "5"
 flate2 = "1"
+ruzstd = "0.8"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["full"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "webpki-roots", "aws-lc-rs", "tls12"] }

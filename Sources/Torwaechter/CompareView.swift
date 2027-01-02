@@ -79,12 +79,216 @@ struct CompareSummary: Sendable, Equatable {
     }
 }
 
+// MARK: - In-Session Request Turn Diff Model
+
+enum CompareMode: String, CaseIterable, Sendable, Identifiable {
+    case sessions
+    case turnDiff
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sessions: "Sessions (A vs B)"
+        case .turnDiff: "Request Turn Diff"
+        }
+    }
+}
+
+struct FieldDeltaItem: Identifiable, Sendable, Equatable {
+    let id: String
+    let key: String
+    let oldValue: String?
+    let newValue: String?
+}
+
+struct LLMTurnMessagePreview: Identifiable, Sendable, Equatable {
+    let id: Int
+    let role: String
+    let preview: String
+}
+
+struct ExchangeDiff: Sendable, Equatable {
+    let older: Row
+    let newer: Row
+    let requestBytesDelta: Int
+    let responseBytesDelta: Int
+    let durationDeltaMs: Int
+    let addedHeaders: [FieldDeltaItem]
+    let removedHeaders: [FieldDeltaItem]
+    let changedHeaders: [FieldDeltaItem]
+    let addedQuery: [FieldDeltaItem]
+    let removedQuery: [FieldDeltaItem]
+    let changedQuery: [FieldDeltaItem]
+    let addedBodyFields: [FieldDeltaItem]
+    let removedBodyFields: [FieldDeltaItem]
+    let changedBodyFields: [FieldDeltaItem]
+    let llmMessageGrowth: Int?
+    let newLLMMessages: [LLMTurnMessagePreview]
+    let addedTools: [String]
+    let removedTools: [String]
+    let systemPromptChanged: Bool?
+
+    var totalFieldChanges: Int {
+        addedHeaders.count + removedHeaders.count + changedHeaders.count
+            + addedQuery.count + removedQuery.count + changedQuery.count
+            + addedBodyFields.count + removedBodyFields.count + changedBodyFields.count
+    }
+
+    private static func truncate(_ value: String, limit: Int = 240) -> String {
+        if value.count <= limit { return value }
+        return String(value.prefix(limit)) + "…"
+    }
+
+    private static func diffMaps(
+        oldMap: [String: String],
+        newMap: [String: String],
+        prefix: String
+    ) -> (added: [FieldDeltaItem], removed: [FieldDeltaItem], changed: [FieldDeltaItem]) {
+        var added: [FieldDeltaItem] = []
+        var removed: [FieldDeltaItem] = []
+        var changed: [FieldDeltaItem] = []
+        for key in Set(oldMap.keys).union(newMap.keys).sorted() {
+            switch (oldMap[key], newMap[key]) {
+            case (nil, let newVal?):
+                added.append(FieldDeltaItem(id: "\(prefix)+:\(key)", key: key, oldValue: nil, newValue: truncate(newVal)))
+            case (let oldVal?, nil):
+                removed.append(FieldDeltaItem(id: "\(prefix)-:\(key)", key: key, oldValue: truncate(oldVal), newValue: nil))
+            case (let oldVal?, let newVal?) where oldVal != newVal:
+                changed.append(FieldDeltaItem(id: "\(prefix)~:\(key)", key: key, oldValue: truncate(oldVal), newValue: truncate(newVal)))
+            default:
+                break
+            }
+        }
+        return (added, removed, changed)
+    }
+
+    private static func pairMap(_ pairs: [KeyValuePair]) -> [String: String] {
+        var map: [String: String] = [:]
+        for pair in pairs {
+            if let existing = map[pair.key] {
+                map[pair.key] = existing + ", " + pair.value
+            } else {
+                map[pair.key] = pair.value
+            }
+        }
+        return map
+    }
+
+    private static func bodyMap(_ body: JSONValue?) -> [String: String] {
+        guard let body else { return [:] }
+        var map: [String: String] = [:]
+        for entry in body.flattened() {
+            map[entry.keyPath] = entry.value
+        }
+        return map
+    }
+
+    private static func extractToolNames(from body: JSONValue?) -> [String] {
+        guard case .object(let obj) = body, case .array(let tools) = obj["tools"] else { return [] }
+        var names: [String] = []
+        for item in tools {
+            if case .object(let toolObj) = item {
+                if case .string(let name) = toolObj["name"] {
+                    names.append(name)
+                } else if case .object(let fn) = toolObj["function"], case .string(let name) = fn["name"] {
+                    names.append(name)
+                }
+            }
+        }
+        return names
+    }
+
+    private static func previewMessage(_ value: JSONValue, index: Int) -> LLMTurnMessagePreview {
+        guard case .object(let obj) = value else {
+            return LLMTurnMessagePreview(id: index, role: "unknown", preview: truncate(value.scalarString, limit: 200))
+        }
+        let role: String = if case .string(let r) = obj["role"] { r } else { "unknown" }
+        let contentSummary: String
+        switch obj["content"] {
+        case .string(let s):
+            contentSummary = truncate(s, limit: 200)
+        case .array(let blocks):
+            var parts: [String] = []
+            for block in blocks {
+                if case .object(let b) = block {
+                    let bType: String = if case .string(let t) = b["type"] { t } else { "block" }
+                    if case .string(let text) = b["text"] {
+                        parts.append(text)
+                    } else if bType == "tool_use", case .string(let name) = b["name"] {
+                        parts.append("[tool_use: \(name)]")
+                    } else if bType == "tool_result" {
+                        parts.append("[tool_result]")
+                    } else {
+                        parts.append("[\(bType)]")
+                    }
+                }
+            }
+            contentSummary = truncate(parts.joined(separator: " "), limit: 200)
+        default:
+            contentSummary = obj["content"]?.scalarString ?? ""
+        }
+        return LLMTurnMessagePreview(id: index, role: role, preview: contentSummary)
+    }
+
+    static func compare(older: Row, newer: Row) -> ExchangeDiff {
+        let headerDiff = diffMaps(oldMap: pairMap(older.requestHeaders), newMap: pairMap(newer.requestHeaders), prefix: "h")
+        let queryDiff = diffMaps(oldMap: pairMap(older.query), newMap: pairMap(newer.query), prefix: "q")
+        let bodyDiff = diffMaps(oldMap: bodyMap(older.requestBody), newMap: bodyMap(newer.requestBody), prefix: "b")
+
+        var messageGrowth: Int?
+        var newMessages: [LLMTurnMessagePreview] = []
+        var systemChanged: Bool?
+        if case .object(let oldObj) = older.requestBody, case .object(let newObj) = newer.requestBody {
+            if case .array(let oldMsgs) = oldObj["messages"], case .array(let newMsgs) = newObj["messages"] {
+                messageGrowth = newMsgs.count - oldMsgs.count
+                if newMsgs.count > oldMsgs.count {
+                    for idx in oldMsgs.count..<newMsgs.count {
+                        newMessages.append(previewMessage(newMsgs[idx], index: idx))
+                    }
+                }
+            }
+            if oldObj["system"] != nil || newObj["system"] != nil {
+                systemChanged = (oldObj["system"] != newObj["system"])
+            }
+        }
+
+        let oldTools = Set(extractToolNames(from: older.requestBody))
+        let newTools = Set(extractToolNames(from: newer.requestBody))
+
+        return ExchangeDiff(
+            older: older,
+            newer: newer,
+            requestBytesDelta: newer.requestBytes - older.requestBytes,
+            responseBytesDelta: newer.responseBytes - older.responseBytes,
+            durationDeltaMs: newer.duration - older.duration,
+            addedHeaders: headerDiff.added,
+            removedHeaders: headerDiff.removed,
+            changedHeaders: headerDiff.changed,
+            addedQuery: queryDiff.added,
+            removedQuery: queryDiff.removed,
+            changedQuery: queryDiff.changed,
+            addedBodyFields: bodyDiff.added,
+            removedBodyFields: bodyDiff.removed,
+            changedBodyFields: bodyDiff.changed,
+            llmMessageGrowth: messageGrowth,
+            newLLMMessages: newMessages,
+            addedTools: newTools.subtracting(oldTools).sorted(),
+            removedTools: oldTools.subtracting(newTools).sorted(),
+            systemPromptChanged: systemChanged
+        )
+    }
+}
+
 // MARK: - Compare View
 
 struct CompareView: View {
     @ObservedObject var model: Recorder
     var onStartRecording: (() -> Void)? = nil
 
+    @State private var mode: CompareMode = .sessions
+    @State private var olderRowID = ""
+    @State private var newerRowID = ""
     @State private var sessionA: String
     @State private var sessionB: String
     @State private var routes: [CompareRouteRow]
@@ -166,6 +370,212 @@ struct CompareView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Mode Switcher Bar
+            HStack(spacing: 12) {
+                Picker("Compare mode", selection: $mode) {
+                    ForEach(CompareMode.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 320)
+
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+            .background(.bar)
+
+            if mode == .turnDiff {
+                turnDiffBody
+            } else {
+                sessionCompareBody
+            }
+        }
+        .onAppear {
+            if !hasPreloadedData {
+                syncDefaultSessions()
+            }
+            preselectLatestTurnsIfNeeded()
+        }
+        .onChange(of: model.sessions) { _, _ in
+            if !hasPreloadedData {
+                syncDefaultSessions()
+            }
+        }
+        .onChange(of: model.rows) { _, _ in
+            preselectLatestTurnsIfNeeded()
+        }
+    }
+
+    private var turnCandidates: [Row] {
+        model.visibleRows.filter { $0.visibilityTier == .inspected }
+    }
+
+    private var selectedTurnDiff: ExchangeDiff? {
+        guard !olderRowID.isEmpty, !newerRowID.isEmpty, olderRowID != newerRowID,
+              let older = turnCandidates.first(where: { $0.id == olderRowID }),
+              let newer = turnCandidates.first(where: { $0.id == newerRowID }) else {
+            return nil
+        }
+        return ExchangeDiff.compare(older: older, newer: newer)
+    }
+
+    private func preselectLatestTurnsIfNeeded() {
+        let candidates = turnCandidates
+        let llmPosts = candidates.filter { $0.method.uppercased() == "POST" && ($0.path.contains("/messages") || $0.requestBody != nil) }
+        let pool = llmPosts.count >= 2 ? llmPosts : candidates
+        guard pool.count >= 2 else { return }
+        if newerRowID.isEmpty || !candidates.contains(where: { $0.id == newerRowID }) {
+            newerRowID = pool[0].id
+        }
+        if olderRowID.isEmpty || !candidates.contains(where: { $0.id == olderRowID }) || olderRowID == newerRowID {
+            olderRowID = pool[1].id
+        }
+    }
+
+    private func turnLabel(for row: Row) -> String {
+        let timeText = Date(timeIntervalSince1970: Double(row.time) / 1000.0)
+            .formatted(date: .omitted, time: .standard)
+        return "\(timeText) · \(row.method) \(row.host)\(row.path) (\(ByteFormatter.format(row.requestBytes)))"
+    }
+
+    private var turnDiffBody: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Picker("Older turn", selection: $olderRowID) {
+                        Text("Select Older Request").tag("")
+                        ForEach(turnCandidates) { row in
+                            Text(turnLabel(for: row)).tag(row.id)
+                        }
+                    }
+                    .frame(maxWidth: 320)
+
+                    Button {
+                        swap(&olderRowID, &newerRowID)
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(olderRowID.isEmpty && newerRowID.isEmpty)
+
+                    Picker("Newer turn", selection: $newerRowID) {
+                        Text("Select Newer Request").tag("")
+                        ForEach(turnCandidates) { row in
+                            Text(turnLabel(for: row)).tag(row.id)
+                        }
+                    }
+                    .frame(maxWidth: 320)
+
+                    Button("Latest 2 Turns") {
+                        olderRowID = ""
+                        newerRowID = ""
+                        preselectLatestTurnsIfNeeded()
+                    }
+                    .disabled(turnCandidates.count < 2)
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.bar)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let diff = selectedTurnDiff {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
+                            DeltaMetricCard(
+                                title: "Request Size Δ",
+                                systemImage: "arrow.up.right",
+                                value: ByteFormatter.signedDelta(diff.requestBytesDelta),
+                                subtitle: "\(ByteFormatter.format(diff.older.requestBytes)) → \(ByteFormatter.format(diff.newer.requestBytes))",
+                                tint: diff.requestBytesDelta > 0 ? .orange : .green
+                            )
+                            DeltaMetricCard(
+                                title: "Response Size Δ",
+                                systemImage: "arrow.down.left",
+                                value: ByteFormatter.signedDelta(diff.responseBytesDelta),
+                                subtitle: "\(ByteFormatter.format(diff.older.responseBytes)) → \(ByteFormatter.format(diff.newer.responseBytes))",
+                                tint: .blue
+                            )
+                            DeltaMetricCard(
+                                title: "Latency Δ",
+                                systemImage: "clock",
+                                value: "\(diff.durationDeltaMs >= 0 ? "+" : "")\(diff.durationDeltaMs) ms",
+                                subtitle: "\(diff.older.duration) ms → \(diff.newer.duration) ms",
+                                tint: .secondary
+                            )
+                            DeltaMetricCard(
+                                title: "Field Changes",
+                                systemImage: "doc.badge.gearshape",
+                                value: "\(diff.totalFieldChanges)",
+                                subtitle: diff.llmMessageGrowth.map { "\($0 >= 0 ? "+" : "")\($0) messages" } ?? "Headers, query & JSON",
+                                tint: .purple
+                            )
+                        }
+
+                        if diff.llmMessageGrowth != nil || !diff.addedTools.isEmpty || !diff.removedTools.isEmpty || diff.systemPromptChanged == true {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("LLM Conversation & Tool Loop Delta", systemImage: "sparkles")
+                                    .font(.subheadline.bold())
+                                if let growth = diff.llmMessageGrowth {
+                                    Text("Messages delta: \(growth >= 0 ? "+" : "")\(growth) · System prompt: \(diff.systemPromptChanged == true ? "Changed" : "Unchanged")")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !diff.addedTools.isEmpty {
+                                    Text("Added tools: \(diff.addedTools.joined(separator: ", "))")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.green)
+                                }
+                                if !diff.removedTools.isEmpty {
+                                    Text("Removed tools: \(diff.removedTools.joined(separator: ", "))")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.red)
+                                }
+                                ForEach(diff.newLLMMessages) { msg in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("#\(msg.id) · \(msg.role)")
+                                            .font(.caption2.bold().monospaced())
+                                            .foregroundStyle(msg.role == "user" ? .blue : .green)
+                                        Text(msg.preview)
+                                            .font(.caption.monospaced())
+                                            .textSelection(.enabled)
+                                            .lineLimit(4)
+                                    }
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .torwaechterCard(tint: .accentColor, padding: 12)
+                        }
+
+                        TurnDiffSectionCard(title: "Added Fields", items: diff.addedHeaders + diff.addedQuery + diff.addedBodyFields, tint: .green)
+                        TurnDiffSectionCard(title: "Changed Fields", items: diff.changedHeaders + diff.changedQuery + diff.changedBodyFields, tint: .orange)
+                        TurnDiffSectionCard(title: "Removed Fields", items: diff.removedHeaders + diff.removedQuery + diff.removedBodyFields, tint: .red)
+                    } else {
+                        ContentUnavailableView {
+                            Label("Compare Two Requests in This Session", systemImage: "doc.on.doc")
+                        } description: {
+                            Text("Record at least two inspected requests (for example consecutive POST /v1/messages turns) to inspect added messages, tool changes, and header or JSON diffs.")
+                        }
+                        .padding(.vertical, 32)
+                    }
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    private var sessionCompareBody: some View {
         VStack(spacing: 0) {
             // Pinned Session A ↔ Session B Picker Bar
             VStack(alignment: .leading, spacing: 6) {
@@ -489,12 +899,6 @@ struct CompareView: View {
             }
             .background(Color(nsColor: .windowBackgroundColor))
         }
-        .onAppear {
-            syncDefaultSessions()
-        }
-        .onChange(of: model.sessions) { _, _ in
-            syncDefaultSessions()
-        }
     }
 
     private func syncDefaultSessions() {
@@ -694,5 +1098,62 @@ private struct FieldStabilityBadge: View {
         .background(color.opacity(0.16), in: Capsule())
         .foregroundStyle(color)
         .help(helpText)
+    }
+}
+
+private struct TurnDiffSectionCard: View {
+    let title: String
+    let items: [FieldDeltaItem]
+    let tint: Color
+
+    var body: some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(title)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(tint)
+                    Spacer()
+                    Text("\(items.count)")
+                        .font(.caption.bold().monospacedDigit())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(tint.opacity(0.14), in: Capsule())
+                        .foregroundStyle(tint)
+                }
+                Divider()
+                ForEach(items.prefix(80)) { item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.key)
+                            .font(.caption.bold().monospaced())
+                        if let oldVal = item.oldValue, let newVal = item.newValue {
+                            Text("- \(oldVal)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.red)
+                                .textSelection(.enabled)
+                            Text("+ \(newVal)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.green)
+                                .textSelection(.enabled)
+                        } else if let newVal = item.newValue {
+                            Text("+ \(newVal)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.green)
+                                .textSelection(.enabled)
+                        } else if let oldVal = item.oldValue {
+                            Text("- \(oldVal)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.red)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    if item.id != items.prefix(80).last?.id {
+                        Divider().opacity(0.35)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .torwaechterCard(padding: 12)
+        }
     }
 }

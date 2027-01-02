@@ -60,19 +60,51 @@ enum CertMode: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
+enum ProxyMode: String, CaseIterable, Sendable, Identifiable {
+    case forward
+    case reverse
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .forward: "Forward Proxy (MITM)"
+        case .reverse: "Reverse Proxy (No Cert)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .forward:
+            "Routes all HTTP/HTTPS traffic via HTTP_PROXY/HTTPS_PROXY with an ephemeral 24-hour session certificate (captures API calls plus telemetry, Statsig, and Sentry)."
+        case .reverse:
+            "Routes API calls via ANTHROPIC_BASE_URL directly to the upstream origin over verified TLS — zero certificates required, but only captures traffic sent to that upstream."
+        }
+    }
+}
+
 enum CaptureProfileHelp {
-    static func summary(for profile: String) -> String {
+    static func summary(for profile: String, redactionEnabled: Bool = false) -> String {
         switch profile {
         case "metadata":
-            "Records hosts, timings, status codes, and byte totals only — no headers or payload bodies."
+            return "Records hosts, timings, status codes, and byte totals only — no headers or payload bodies."
         case "audit":
-            "Recommended: records safe request/response metadata and privacy findings while redacting secrets and tokens."
+            if redactionEnabled {
+                return "Records request/response metadata and privacy findings while redacting secrets and withholding JSON leaf values."
+            }
+            return "Default: records full headers, query parameters, JSON/form bodies, and privacy findings in your local encrypted database (redaction off)."
         case "developer":
-            "Retains broader headers and structured JSON bodies for debugging (sensitive credentials still redacted)."
+            if redactionEnabled {
+                return "Retains broader headers and structured JSON/form bodies for debugging while redacting sensitive credentials."
+            }
+            return "Retains all headers, query parameters, and structured JSON/form bodies unredacted in your local encrypted database."
         case "custom":
-            "Retains only the exact comma-separated field names you allowlist below."
+            if redactionEnabled {
+                return "Retains only the exact comma-separated field names you allowlist below (sensitive credentials still redacted)."
+            }
+            return "Retains only the exact comma-separated field names you allowlist below (no automatic credential redaction)."
         default:
-            "Controls how much request/response detail Torwächter keeps locally."
+            return "Controls how much request/response detail Torwächter keeps locally."
         }
     }
 }

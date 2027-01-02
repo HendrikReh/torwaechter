@@ -29,12 +29,16 @@ pub struct Export {
     session: String,
     #[arg(long, value_enum)]
     format: Format,
-    /// Omit this option to preview the redaction policy without writing a file.
+    /// Omit this option to preview the export policy without writing a file.
     #[arg(long)]
     out: Option<PathBuf>,
     /// Retain the host and path. Review them for private details before sharing.
     #[arg(long)]
     keep_routes: bool,
+    /// Export full unredacted local records (headers, query values, bodies, routes, and client info).
+    /// Off by default so public exports remain sanitized. Review carefully before sharing.
+    #[arg(long, default_value_t = false)]
+    unredacted: bool,
 }
 
 #[derive(Default)]
@@ -128,17 +132,80 @@ fn sanitized(mut r: Exchange, keep: bool) -> Exchange {
     }
     r
 }
-fn har(r: &Exchange) -> Result<Value> {
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+fn har(r: &Exchange, unredacted: bool) -> Result<Value> {
     let stamp = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(r.time) * 1_000_000)?
         .format(&time::format_description::well_known::Rfc3339)?;
     let scheme = if r.scheme == "http" { "http" } else { "https" };
-    Ok(json!({"startedDateTime":stamp,"time":r.duration_ms,
-        "request":{"method":r.method,"url":format!("{scheme}://{}{}",r.host,r.path),"httpVersion":r.protocol,
-         "headers":[],"cookies":[],"queryString":r.query.iter().map(|(k,v)|json!({"name":k,"value":v})).collect::<Vec<_>>(),
-         "headersSize":-1,"bodySize":r.request.bytes},
-        "response":{"status":r.status,"statusText":"","httpVersion":r.protocol,"headers":[],"cookies":[],
-         "content":{"size":r.response.bytes,"mimeType":"application/octet-stream"},"redirectURL":"","headersSize":-1,"bodySize":r.response.bytes},
-        "cache":{},"timings":{"send":0,"wait":r.duration_ms,"receive":0}}))
+    let req_headers: Vec<Value> = if unredacted {
+        r.request
+            .headers
+            .iter()
+            .map(|(k, v)| json!({"name": k, "value": v}))
+            .collect()
+    } else {
+        vec![]
+    };
+    let resp_headers: Vec<Value> = if unredacted {
+        r.response
+            .headers
+            .iter()
+            .map(|(k, v)| json!({"name": k, "value": v}))
+            .collect()
+    } else {
+        vec![]
+    };
+    let mut request = json!({
+        "method": r.method,
+        "url": format!("{scheme}://{}{}", r.host, r.path),
+        "httpVersion": r.protocol,
+        "headers": req_headers,
+        "cookies": [],
+        "queryString": r.query.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>(),
+        "headersSize": -1,
+        "bodySize": r.request.bytes
+    });
+    if unredacted && let Some(body) = &r.request.body {
+        let mime = header_value(&r.request.headers, "content-type").unwrap_or("application/json");
+        request["postData"] = json!({
+            "mimeType": mime,
+            "text": serde_json::to_string(body)?
+        });
+    }
+    let mut content = json!({
+        "size": r.response.bytes,
+        "mimeType": if unredacted {
+            header_value(&r.response.headers, "content-type").unwrap_or("application/octet-stream")
+        } else {
+            "application/octet-stream"
+        }
+    });
+    if unredacted && let Some(body) = &r.response.body {
+        content["text"] = json!(serde_json::to_string(body)?);
+    }
+    Ok(json!({
+        "startedDateTime": stamp,
+        "time": r.duration_ms,
+        "request": request,
+        "response": {
+            "status": r.status,
+            "statusText": "",
+            "httpVersion": r.protocol,
+            "headers": resp_headers,
+            "cookies": [],
+            "content": content,
+            "redirectURL": "",
+            "headersSize": -1,
+            "bodySize": r.response.bytes
+        },
+        "cache": {},
+        "timings": {"send": 0, "wait": r.duration_ms, "receive": 0}
+    }))
 }
 fn safe_cell(s: &str) -> String {
     if s.trim_start().starts_with(['=', '+', '-', '@']) || s.starts_with(['\t', '\r', '\n']) {
@@ -159,10 +226,16 @@ pub fn export(db: &Store, options: Export) -> Result<()> {
             n += 1;
             Ok(())
         })?;
+        let unredacted = options.unredacted || options.format == Format::Archive;
         println!(
             "{}",
-            json!({"records":n,"keeps_routes":options.keep_routes||options.format==Format::Archive,
-          "retains_local_record":options.format==Format::Archive,"format":format!("{:?}",options.format)})
+            json!({
+                "records": n,
+                "keeps_routes": options.keep_routes || unredacted,
+                "retains_local_record": unredacted,
+                "unredacted": unredacted,
+                "format": format!("{:?}", options.format)
+            })
         );
         return Ok(());
     };
@@ -180,19 +253,33 @@ pub fn export(db: &Store, options: Export) -> Result<()> {
         Format::Json => write!(file, "[")?,
         Format::Har => file.write_all(r#"{"log":{"version":"1.2","creator":{"name":"Torwaechter","version":"0.1"},"entries":["#.as_bytes())?,
         Format::Csv => writeln!(file, "time,method,host,path,status,duration_ms,coverage")?,
-        Format::Html => file.write_all(r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Torwächter audit</title><style>body{margin:4vw;font:16px system-ui;color:#183345}article{padding:1em;border-bottom:1px solid #ccc}code{overflow-wrap:anywhere}</style><h1>Torwächter audit</h1><p>Recorded exchanges only. Route matches are inferences. Encrypted tunnels have no payload visibility.</p>"#.as_bytes())?,
+        Format::Html => {
+            let notice = if options.unredacted {
+                "Unredacted local export. Review carefully before sharing. Route matches are inferences. Encrypted tunnels have no payload visibility."
+            } else {
+                "Recorded exchanges only. Route matches are inferences. Encrypted tunnels have no payload visibility."
+            };
+            write!(
+                file,
+                r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Torwächter audit</title><style>body{{margin:4vw;font:16px system-ui;color:#183345}}article{{padding:1em;border-bottom:1px solid #ccc}}code{{overflow-wrap:anywhere}}</style><h1>Torwächter audit</h1><p>{notice}</p>"#
+            )?;
+        }
         _ => (),
     }
     db.visit(Some(&options.session), u32::MAX, |source| {
         let findings = analysis::findings(&source, &analysis::BUILTIN);
-        let r = sanitized(source, options.keep_routes);
+        let r = if options.unredacted {
+            source
+        } else {
+            sanitized(source, options.keep_routes)
+        };
         if !first && matches!(options.format, Format::Json | Format::Har) {
             write!(file, ",")?
         }
         first = false;
         match options.format {
             Format::Json | Format::Jsonl => writeln!(file, "{}", serde_json::to_string(&r)?)?,
-            Format::Har => writeln!(file, "{}", har(&r)?)?,
+            Format::Har => writeln!(file, "{}", har(&r, options.unredacted)?)?,
             Format::Csv => {
                 let mut csv = csv::WriterBuilder::new()
                     .has_headers(false)
@@ -219,19 +306,26 @@ pub fn export(db: &Store, options: Export) -> Result<()> {
                     r.duration_ms,
                     escape(&r.coverage)
                 )?;
+                let query_summary = if options.unredacted {
+                    r.query
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    r.query
+                        .iter()
+                        .map(|(k, _)| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
                 for f in findings {
                     write!(
                         file,
                         "<p>{} ({})</p><code>{}</code>",
                         escape(f["inference"].as_str().unwrap_or_default()),
                         escape(f["confidence"].as_str().unwrap_or_default()),
-                        escape(
-                            &r.query
-                                .iter()
-                                .map(|(k, _)| k.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
+                        escape(&query_summary)
                     )?;
                 }
                 writeln!(file, "</article>")?
@@ -252,8 +346,8 @@ pub fn import(db: &mut Store, path: &Path, format: Format) -> Result<String> {
     let id = random_id()?[..16].to_owned();
     let policy = Policy {
         profile: Profile::Audit,
-        redact: vec![],
-        include: vec![],
+        redaction: true,
+        ..Default::default()
     };
     let mut rows = vec![];
     if format == Format::Archive {
@@ -376,4 +470,61 @@ fn sanitized_strips_client_metadata() {
     assert!(!serialized.contains("client"));
     assert!(!serialized.contains("9876"));
     assert!(!serialized.contains("Claude Code"));
+}
+
+#[test]
+fn har_respects_unredacted_toggle() {
+    let source = Exchange {
+        session: "s1".into(),
+        host: "api.example.test:443".into(),
+        path: "/v1/messages".into(),
+        method: "POST".into(),
+        scheme: "https".into(),
+        protocol: "HTTP/1.1".into(),
+        status: 200,
+        query: vec![("token".into(), "raw-tok".into())],
+        request: Side {
+            headers: vec![
+                ("authorization".into(), "Bearer raw-key".into()),
+                ("content-type".into(), "application/json".into()),
+            ],
+            bytes: 18,
+            body: Some(json!({"max_tokens": 512})),
+            state: "json".into(),
+        },
+        response: Side {
+            headers: vec![("content-type".into(), "application/json".into())],
+            bytes: 11,
+            body: Some(json!({"ok": true})),
+            state: "json".into(),
+        },
+        ..Default::default()
+    };
+    let clean_entry = har(&sanitized(source.clone(), false), false).unwrap();
+    assert_eq!(clean_entry["request"]["headers"], json!([]));
+    assert!(clean_entry["request"].get("postData").is_none());
+    assert!(!clean_entry.to_string().contains("raw-key"));
+    assert!(!clean_entry.to_string().contains("raw-tok"));
+
+    let raw_entry = har(&source, true).unwrap();
+    assert_eq!(
+        raw_entry["request"]["headers"][0],
+        json!({"name": "authorization", "value": "Bearer raw-key"})
+    );
+    assert_eq!(
+        raw_entry["request"]["queryString"][0],
+        json!({"name": "token", "value": "raw-tok"})
+    );
+    assert!(
+        raw_entry["request"]["postData"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("512")
+    );
+    assert!(
+        raw_entry["response"]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("true")
+    );
 }

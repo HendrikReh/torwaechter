@@ -55,22 +55,25 @@ scripts/package-local.sh
 
 ---
 
-## Recording Profiles & Redaction
+## Recording Profiles & Optional Redaction
 
-Choose a profile with `--profile <name>` when starting `record`:
+Redaction is **off by default** during local recording so all headers, query parameters, and structured JSON/form bodies are stored unredacted inside your local SQLCipher-encrypted database.
 
-| Profile | Paths & Query | Headers | Bodies | Best For |
-|---|---|---|---|---|
-| `metadata` | Omitted | Omitted | Omitted (`withheld`) | Sensitive apps where only host, timing, byte counts, and coverage are appropriate |
-| `audit` *(default)* | Path + ordered query keys; values redacted for sensitive names | Safe header allowlist only (`content-type`, `cache-control`, `user-agent`, etc.); all others `[redacted]` | JSON structure shape only (leaf values replaced with `[withheld]`); SSE/gRPC/WebSocket summaries | Privacy and telemetry audits without storing payload values |
-| `developer` | Path + ordered query keys & non-sensitive values | Safe header allowlist | Sanitized JSON and form bodies up to 256 KiB | Debugging API payloads in controlled dev/lab environments |
-| `custom` | Path + query values **only** for fields listed in `--include` | Safe header allowlist filtered by `--include` | Sanitized JSON/form fields matching `--include` | Targeted capture of a narrow, explicitly approved field list |
+Turn redaction on explicitly with `--redaction` (or in the **Record Setup** sheet via **Redact sensitive data**):
 
-### Additional Redaction Controls
+| Profile | Redaction OFF *(default)* | Redaction ON (`--redaction`) | Best For |
+|---|---|---|---|
+| `metadata` | Omitted (`withheld`) | Omitted (`withheld`) | Sensitive apps where only host, timing, byte counts, and coverage are appropriate |
+| `audit` *(default)* | Full path, query values, all headers, and full JSON/form bodies | Path + ordered query keys (sensitive values redacted); safe header allowlist only; JSON shape only (`[withheld]`) | Local inspection by default, or privacy/telemetry audits when `--redaction` is enabled |
+| `developer` | Full path, query values, all headers, and full JSON/form bodies up to 256 KiB | Safe header allowlist + sanitized JSON/form bodies up to 256 KiB (credentials redacted) | Debugging API payloads with or without credential redaction |
+| `custom` | Path, headers, query, and JSON fields matching `--include` (no automatic credential exclusion) | Same `--include` allowlist, with built-in credential exclusions always winning | Targeted capture of an explicitly approved field list |
 
-- `--redact field1,field2` — Add custom field/header names to withhold in any profile.
-- `--include field1,field2` — Used with `--profile custom` to allow specific non-sensitive field names.
-- Built-in credential exclusions (`auth`, `cookie`, `password`, `token`, `apikey`, `secret`, `session`, `jwt`, `bearer`, PEM blocks, URLs, etc.) **always win**, even if listed in `--include`.
+### Optional Redaction Controls
+
+- `--redaction` — Opt in to redacting sensitive headers (non-allowlisted headers become `[redacted]`), credentials/tokens/URLs, and (in `audit` profile) JSON leaf values (`[withheld]`). Numeric LLM token counters (`max_tokens`, `input_tokens`, `output_tokens`, `cache_read_input_tokens`, etc.) remain preserved when redaction is enabled.
+- `--redact field1,field2` — Add custom field/header names to withhold (automatically enables `--redaction`).
+- `--max-body-kb <64..16384>` — Maximum inspected and decompressed request/response body size in KiB (default `2048` KiB = 2 MiB). Supports `gzip`, `deflate`, `br` (Brotli), and `zstd` response/request encodings, plus structured Anthropic/OpenAI SSE stream summaries.
+- `--include field1,field2` — Used with `--profile custom` to allow specific field names. When `--redaction` is enabled, built-in credential exclusions (`auth`, `cookie`, `password`, `token`, `apikey`, `secret`, `session`, `jwt`, `bearer`, PEM blocks, URLs, etc.) **always win**, even if listed in `--include`.
 - **Important limit:** Redaction is heuristic. Paths, custom query parameters, and unrecognized keys can still contain personal data. Use `metadata` for sensitive accounts and review before sharing any output.
 
 ---
@@ -102,6 +105,23 @@ torwaechter --db "$HOME/torwaechter.db" record \
 ```
 
 Writes a self-signed non-CA TLS server certificate (`CA:FALSE`, `Digital Signature`) whose Subject Alternative Names list the exact `--inspect` hosts. Useful for clients that prefer direct leaf trust (note that Chromium on macOS ignores trust entries that carry a hostname policy string).
+
+### 3. Zero-Certificate Reverse Proxy (`--reverse-upstream`)
+
+When you only want to inspect a single API origin (such as Anthropic's Messages API with Claude Code) without configuring `NODE_EXTRA_CA_CERTS` or any session certificate, start Torwächter with `--reverse-upstream`:
+
+```sh
+torwaechter --db "$HOME/torwaechter.db" record \
+  --reverse-upstream https://api.anthropic.com
+```
+
+Then point your client at the loopback listener:
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:8877 claude
+```
+
+Torwächter forwards origin-form requests over verified upstream HTTPS (`https://api.anthropic.com`), records the full request/response exchange (including Anthropic SSE token usage and tool calls), and never disables upstream TLS verification. Note that reverse-proxy mode only observes traffic sent to that upstream — use Forward MITM Proxy mode if you also want to inspect sidecar telemetry (Statsig, Sentry, etc.).
 
 ### Lab Origins (`--upstream-ca`)
 
@@ -214,7 +234,8 @@ torwaechter --db "$HOME/torwaechter.db" export \
   --out report.html
 ```
 
-- Public exports strip bodies, headers, and raw field values, and replace hosts/paths with `redacted.invalid/` unless you explicitly pass `--keep-routes`.
+- Public exports remain sanitized by default: they strip bodies, headers, client metadata, and raw field values, and replace hosts/paths with `redacted.invalid/` unless you pass `--keep-routes`.
+- Pass `--unredacted` (or enable **Include unredacted local data** in Reports) only when you explicitly want full unredacted local records written to disk. Review carefully before sharing.
 - Timestamps, sizes, recognized field names, and findings can still be identifying — review every export before sharing.
 - **Full-fidelity encrypted archive:** Use `--format archive` with a separate passphrase (minimum 16 characters) in `TORWAECHTER_ARCHIVE_KEY`. Never share archives publicly.
 - **Import:** `torwaechter --db PATH import FILE --format har|json|jsonl|csv|archive` creates a new session ID. Public imports are capped at 32 MiB and import metadata only.
