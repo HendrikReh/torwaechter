@@ -22,18 +22,24 @@ private final class UnconstrainedOffscreenWindow: NSWindow {
     let appearanceName: NSAppearance.Name = (colorScheme == .dark) ? .darkAqua : .aqua
     let appearance = NSAppearance(named: appearanceName)
 
-    let host = NSHostingView(rootView: view.preferredColorScheme(colorScheme))
+    let host = NSHostingView(
+        rootView: view
+            .frame(width: size.width, height: size.height)
+            .preferredColorScheme(colorScheme)
+    )
     host.appearance = appearance
     host.frame = NSRect(origin: .zero, size: size)
 
     let window = UnconstrainedOffscreenWindow(
         contentRect: NSRect(origin: .zero, size: size),
-        styleMask: [.titled, .closable, .resizable],
+        styleMask: [.borderless],
         backing: .buffered,
         defer: false
     )
     window.appearance = appearance
     window.contentView = host
+    window.setContentSize(size)
+    host.frame = NSRect(origin: .zero, size: size)
     host.layoutSubtreeIfNeeded()
     window.displayIfNeeded()
 
