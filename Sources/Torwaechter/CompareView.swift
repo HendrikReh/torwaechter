@@ -622,7 +622,7 @@ struct CompareView: View {
                         ContentUnavailableView {
                             Label("Compare Two Requests in This Session", systemImage: "doc.on.doc")
                         } description: {
-                            Text("Record at least two inspected requests (for example consecutive POST /v1/messages turns) to inspect added messages, tool changes, and header or JSON diffs.")
+                            Text("Record at least two inspected requests (for example consecutive API or POST turns) to inspect added fields, message growth, tool changes, and header or JSON diffs.")
                         }
                         .padding(.vertical, 32)
                     }

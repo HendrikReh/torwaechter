@@ -48,11 +48,6 @@ import SwiftUI
         }
 
         MenuBarExtra("Torwächter", systemImage: model.running ? "record.circle.fill" : "shield") {
-            Button("Claude Code Wizard…") {
-                openWindow(id: "traffic")
-                NSApp.activate(ignoringOtherApps: true)
-                model.requestClaudeWizard = true
-            }
             Button("Show Workspace") {
                 openWindow(id: "traffic")
                 NSApp.activate(ignoringOtherApps: true)
@@ -60,13 +55,33 @@ import SwiftUI
             if model.running {
                 Button("Stop Recording") { model.stop() }
             } else {
-                Button("Manual Record Setup…") {
+                Button("Set Up New App…") {
+                    openWindow(id: "traffic")
+                    NSApp.activate(ignoringOtherApps: true)
+                    model.requestClaudeWizard = true
+                }
+                if !model.savedProfiles.isEmpty {
+                    Menu("Record Profile") {
+                        ForEach(model.savedProfiles) { profile in
+                            Button {
+                                model.applyAppProfile(profile)
+                                model.markProfileUsed(id: profile.id)
+                                openWindow(id: "traffic")
+                                NSApp.activate(ignoringOtherApps: true)
+                                model.start()
+                            } label: {
+                                Label(profile.name, systemImage: profile.targetKind.systemImage)
+                            }
+                        }
+                    }
+                }
+                Button("Record / Edit Profile…") {
                     openWindow(id: "traffic")
                     NSApp.activate(ignoringOtherApps: true)
                     model.requestRecordSetup = true
                 }
             }
-            Button("Connection Monitor") {
+            Button("Connection Monitor…") {
                 openWindow(id: "traffic")
                 NSApp.activate(ignoringOtherApps: true)
                 model.viewMode = .monitor
@@ -103,13 +118,12 @@ struct Details: View {
 struct Dashboard: View {
     @ObservedObject var model: Recorder
     @ObservedObject var monitor: Monitor
-    private let allowAutoWizard: Bool
 
     @Environment(\.openWindow) var openWindow
     @Environment(\.colorScheme) private var colorScheme
     @State private var setup = false
     @State private var showWizard = false
-    @State private var didCheckAutoWizard = false
+    @State private var profilePendingDeletion: AppProfile?
     @State private var sessionPendingDeletion: String?
     @State private var sessionPendingRename: String?
     @State private var renameDraft = ""
@@ -121,24 +135,36 @@ struct Dashboard: View {
     init(
         model: Recorder,
         monitor: Monitor = Monitor(),
-        allowAutoWizard: Bool = true
+        allowAutoWizard: Bool = false
     ) {
         self.model = model
         self.monitor = monitor
-        self.allowAutoWizard = allowAutoWizard
     }
 
-    private let filterSuggestions = [
-        "app == \"Claude Code\"",
-        "process == claude",
-        "privacy.category == fingerprinting",
-        "response.status >= 400",
-        "method == GET",
-        "method == POST",
-        "duration > 500ms",
-        "coverage == tunnel",
-        "text matches event"
-    ]
+    static func buildFilterSuggestions(for apps: [AppStat]) -> [String] {
+        var suggestions: [String] = []
+        for app in apps where !app.app.isEmpty && app.app != "Unattributed" {
+            let escaped = app.app
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            suggestions.append(#"app == "\#(escaped)""#)
+            if suggestions.count == 2 { break }
+        }
+        suggestions.append(contentsOf: [
+            "response.status >= 400",
+            "privacy.category == fingerprinting",
+            "method == GET",
+            "method == POST",
+            "duration > 500ms",
+            "coverage == tunnel",
+            "text matches event"
+        ])
+        return suggestions
+    }
+
+    private var filterSuggestions: [String] {
+        Self.buildFilterSuggestions(for: model.allApps)
+    }
 
     private var totalFindingCount: Int {
         let fromRows = model.rows.reduce(0) { $0 + $1.findings.count }
@@ -193,6 +219,24 @@ struct Dashboard: View {
             Text("Permanently delete session “\(model.displayName(forSession: sid))” and all of its recorded exchanges and payloads from the local encrypted database? This cannot be undone.")
         }
         .alert(
+            "Delete Profile?",
+            isPresented: Binding(
+                get: { profilePendingDeletion != nil },
+                set: { if !$0 { profilePendingDeletion = nil } }
+            ),
+            presenting: profilePendingDeletion
+        ) { profile in
+            Button("Delete Profile", role: .destructive) {
+                profilePendingDeletion = nil
+                model.deleteAppProfile(id: profile.id)
+            }
+            Button("Cancel", role: .cancel) {
+                profilePendingDeletion = nil
+            }
+        } message: { profile in
+            Text("Permanently remove saved profile “\(profile.name)”? Previously recorded sessions and exchanges will not be affected.")
+        }
+        .alert(
             "Rename Session",
             isPresented: Binding(
                 get: { sessionPendingRename != nil },
@@ -200,7 +244,7 @@ struct Dashboard: View {
             ),
             presenting: sessionPendingRename
         ) { sid in
-            TextField("Session label (e.g. Claude Code — Cold Start)", text: $renameDraft)
+            TextField("Session label (e.g. Baseline — Cold Start)", text: $renameDraft)
             Button("Save") {
                 let draft = renameDraft
                 sessionPendingRename = nil
@@ -226,18 +270,6 @@ struct Dashboard: View {
             if model.requestRecordSetup {
                 model.requestRecordSetup = false
                 openRecordSetup()
-            }
-            if !didCheckAutoWizard {
-                didCheckAutoWizard = true
-                let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-                if allowAutoWizard
-                    && !isRunningTests
-                    && WizardPreferences.shouldAutoOpen(
-                        hasExistingRows: !model.rows.isEmpty,
-                        isRecording: model.running
-                    ) {
-                    showWizard = true
-                }
             }
         }
         .onChange(of: model.requestClaudeWizard) { _, requested in
@@ -276,6 +308,67 @@ struct Dashboard: View {
             }
 
             Section {
+                if model.savedProfiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("No saved app profiles yet")
+                            .font(.caption)
+                            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.58) : Color.secondary)
+                        Button {
+                            showWizard = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus.circle")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("Set Up App…")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open the guided setup wizard to configure any macOS app, CLI tool, or starter template")
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                } else {
+                    ForEach(model.savedProfiles) { profile in
+                        SidebarProfileRow(
+                            profile: profile,
+                            isActive: model.activeProfileID == profile.id,
+                            isRunning: model.running,
+                            onOpenSetup: {
+                                openProfileEditor(profile)
+                            },
+                            onStartRecording: {
+                                startRecording(profile: profile)
+                            }
+                        )
+                        .contextMenu {
+                            Button("Start Recording", systemImage: "play.fill") {
+                                startRecording(profile: profile)
+                            }
+                            .disabled(model.running)
+
+                            Button("Edit Profile…", systemImage: "pencil") {
+                                openProfileEditor(profile)
+                            }
+
+                            Button("Duplicate Profile", systemImage: "doc.on.doc") {
+                                model.duplicateAppProfile(id: profile.id)
+                            }
+
+                            Divider()
+
+                            Button("Delete Profile…", systemImage: "trash", role: .destructive) {
+                                profilePendingDeletion = profile
+                            }
+                        }
+                    }
+                }
+            } header: {
+                sidebarSectionHeader("Profiles")
+            }
+
+            Section {
                 SidebarRowButton(
                     title: "All Apps",
                     systemImage: "square.grid.2x2",
@@ -293,7 +386,7 @@ struct Dashboard: View {
                 ForEach(model.allApps) { app in
                     SidebarRowButton(
                         title: app.app,
-                        systemImage: app.app == "Claude Code" ? "terminal" : "macwindow",
+                        systemImage: appSystemImage(for: app.app),
                         selected: model.selectedApp == app.app,
                         trailingText: ByteFormatter.format(app.totalBytes),
                         findingCount: app.findings
@@ -368,7 +461,7 @@ struct Dashboard: View {
                 if model.saved.isEmpty {
                     Text("No saved filters")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.58) : Color.secondary)
                 } else {
                     ForEach(model.saved, id: \.self) { query in
                         Button {
@@ -555,31 +648,32 @@ struct Dashboard: View {
         Button {
             showWizard = true
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(TorwaechterTheme.badgeFill(.accentColor, scheme: colorScheme))
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
                     Image(systemName: "wand.and.stars")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                 }
                 VStack(alignment: .leading, spacing: 1.5) {
-                    Text("Claude Code Wizard…")
+                    Text("Set Up New App…")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text("Guided CLI & Desktop setup")
-                        .font(.system(size: 10))
+                    Text("Any macOS app, CLI, or template")
+                        .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.88)
                 }
                 Spacer(minLength: 2)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 8)
             .background(
                 TorwaechterTheme.cardBackground(for: colorScheme),
@@ -597,7 +691,7 @@ struct Dashboard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Open the 5-step Claude Code & Claude Desktop monitoring setup wizard")
+        .help("Open the guided setup wizard to configure any macOS app, CLI tool, or starter template")
     }
 
     // MARK: - Native Top Toolbar
@@ -625,15 +719,15 @@ struct Dashboard: View {
                     Label("Record", systemImage: "record.circle")
                 }
                 .keyboardShortcut("r")
-                .help("Configure and start a manual local recording session (⌘R)")
+                .help("Configure and start a local recording session (⌘R)")
             }
 
             Button {
                 showWizard = true
             } label: {
-                Label("Claude Wizard", systemImage: "wand.and.stars")
+                Label("Setup Wizard", systemImage: "wand.and.stars")
             }
-            .help("Launch the guided Claude Code & Claude Desktop monitoring wizard")
+            .help("Set up a new app profile or starter template")
         }
 
         ToolbarItemGroup(placement: .automatic) {
@@ -870,10 +964,10 @@ struct Dashboard: View {
                 }
 
                 Menu {
-                    Button("Claude Code Wizard…", systemImage: "wand.and.stars") {
+                    Button("Set Up New App…", systemImage: "wand.and.stars") {
                         showWizard = true
                     }
-                    Button("Advanced / Manual Record…", systemImage: "slider.horizontal.3") {
+                    Button("Record / Edit Profile…", systemImage: "slider.horizontal.3") {
                         openRecordSetup()
                     }
                     Divider()
@@ -901,7 +995,7 @@ struct Dashboard: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Workspace actions & manual recording setup")
+                .help("Workspace actions & profile setup")
             }
 
             HStack(spacing: 8) {
@@ -910,7 +1004,7 @@ struct Dashboard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     TextField(
-                        "Filter exchanges (e.g. app == \"Claude Code\" and privacy.category == fingerprinting)",
+                        "Filter exchanges (e.g. host == example.com and response.status >= 400)",
                         text: $model.filter
                     )
                     .textFieldStyle(.plain)
@@ -986,7 +1080,7 @@ struct Dashboard: View {
                 HelpPopoverButton(
                     title: "Filter Query Syntax",
                     message: "Filter exchanges with field, operator, and value clauses joined by `and`. Press Return or click Apply to run.",
-                    tip: "Examples: host == api.anthropic.com · response.status >= 400 · privacy.category == fingerprinting · duration > 500ms · app == \"Claude Code\" and method == POST"
+                    tip: "Examples: host == example.com · response.status >= 400 · privacy.category == fingerprinting · duration > 500ms · method == POST"
                 )
             }
 
@@ -1064,7 +1158,7 @@ struct Dashboard: View {
                 )
                 .help(model.running
                       ? "Local loopback proxy listening on 127.0.0.1:\(model.port)"
-                      : "Proxy is idle — press ⌘R or open Claude Code Wizard to start recording")
+                      : "Proxy is idle — press ⌘R or open Setup Wizard to start recording")
 
                 if let expiry = model.expires {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -1214,7 +1308,11 @@ struct Dashboard: View {
     private var activePrimaryCenterView: some View {
         switch model.viewMode {
         case .visualize:
-            VisualizeView(model: model, onStartRecording: openRecordSetup)
+            VisualizeView(
+                model: model,
+                onLaunchWizard: { showWizard = true },
+                onStartRecording: openRecordSetup
+            )
         case .exchanges:
             ExchangesTableView(
                 model: model,
@@ -1256,14 +1354,37 @@ struct Dashboard: View {
     }
 
     private func openRecordSetup() {
-        if model.appLabel.isEmpty && model.hosts.isEmpty {
-            model.applyPreset(.claudeDesktop)
-        } else {
+        if let active = model.activeProfile {
+            model.applyAppProfile(active)
+        } else if !model.appLabel.isEmpty {
             model.loadProfile(for: model.appLabel)
         }
         copiedCommand = false
         copyCommandResetTask?.cancel()
         setup = true
+    }
+
+    private func openProfileEditor(_ profile: AppProfile) {
+        model.applyAppProfile(profile)
+        copiedCommand = false
+        copyCommandResetTask?.cancel()
+        setup = true
+    }
+
+    private func startRecording(profile: AppProfile) {
+        guard !model.running else { return }
+        model.applyAppProfile(profile)
+        model.markProfileUsed(id: profile.id)
+        model.start()
+    }
+
+    private func appSystemImage(for appName: String) -> String {
+        if let matched = model.savedProfiles.first(where: {
+            $0.name.caseInsensitiveCompare(appName) == .orderedSame
+        }) {
+            return matched.targetKind.systemImage
+        }
+        return "macwindow"
     }
 }
 
@@ -1362,21 +1483,21 @@ struct ExchangesTableView: View {
                         Button("Copy Launch Command", systemImage: "doc.on.doc") {
                             onCopyCommand()
                         }
-                        Button("Claude Code Wizard…", systemImage: "wand.and.stars") {
+                        Button("Setup Wizard…", systemImage: "wand.and.stars") {
                             onLaunchWizard()
                         }
                     }
                 } else {
                     ContentUnavailableView {
-                        Label("No recorded exchanges yet", systemImage: "list.bullet.rectangle")
+                        Label("Idle · Nothing is being recorded yet", systemImage: "list.bullet.rectangle")
                     } description: {
-                        Text("Start a guided Claude monitoring session or configure a manual local loopback proxy.")
+                        Text("Choose a saved App Profile or set up any macOS app, CLI tool, or local proxy to start a consent-based session.")
                     } actions: {
-                        Button("Launch Claude Code Wizard…", systemImage: "wand.and.stars") {
+                        Button("Set Up New App…", systemImage: "wand.and.stars") {
                             onLaunchWizard()
                         }
                         .buttonStyle(.borderedProminent)
-                        Button("Manual Record Setup…", systemImage: "record.circle") {
+                        Button("Record / Edit Profile…", systemImage: "record.circle") {
                             onStartRecording()
                         }
                     }
@@ -1394,7 +1515,7 @@ struct ExchangesTableView: View {
                 TableColumn("App") { r in
                     if let app = r.client?.app, !app.isEmpty {
                         HStack(spacing: 4) {
-                            Image(systemName: app == "Claude Code" ? "terminal" : "macwindow")
+                            Image(systemName: appSystemImage(for: app))
                                 .font(.system(size: 9))
                                 .foregroundStyle(.secondary)
                             Text(app)
@@ -1469,11 +1590,155 @@ struct ExchangesTableView: View {
                 }
                 .width(min: 52, ideal: 58, max: 66)
             }
+            .contextMenu(forSelectionType: Row.ID.self) { ids in
+                if let row = ids.first.flatMap({ id in model.visibleRows.first(where: { $0.id == id }) }) ?? model.current {
+                    Button("Filter by \(row.host)", systemImage: "line.3.horizontal.decrease.circle") {
+                        model.applyHostFilter(row.host)
+                    }
+                    if !model.savedProfiles.isEmpty {
+                        Divider()
+                        if let active = model.activeProfile {
+                            Button("Inspect \(row.host) in “\(active.name)”", systemImage: "plus.circle") {
+                                addHostToProfile(row.host, profile: active)
+                            }
+                            if model.savedProfiles.count > 1 {
+                                Menu("Add Host to Profile", systemImage: "folder.badge.plus") {
+                                    ForEach(model.savedProfiles) { profile in
+                                        Button {
+                                            addHostToProfile(row.host, profile: profile)
+                                        } label: {
+                                            Label(profile.name, systemImage: profile.targetKind.systemImage)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Menu("Add Host to Profile", systemImage: "folder.badge.plus") {
+                                ForEach(model.savedProfiles) { profile in
+                                    Button {
+                                        addHostToProfile(row.host, profile: profile)
+                                    } label: {
+                                        Label(profile.name, systemImage: profile.targetKind.systemImage)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private func addHostToProfile(_ host: String, profile: AppProfile) {
+        guard let normalized = AppProfile.normalizeHost(host) else { return }
+        _ = model.addHost(normalized, toProfileID: profile.id)
+        if model.running {
+            model.message = "Added \(normalized) to “\(profile.name)” — restart recording for TLS inspection to take effect"
+        } else {
+            model.message = "Added \(normalized) to “\(profile.name)” — takes effect on next recording"
+        }
+    }
+
+    private func appSystemImage(for appName: String) -> String {
+        if let matched = model.savedProfiles.first(where: {
+            $0.name.caseInsensitiveCompare(appName) == .orderedSame
+        }) {
+            return matched.targetKind.systemImage
+        }
+        return "macwindow"
     }
 }
 
 // MARK: - Sidebar Helper Views
+
+private struct SidebarProfileRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let profile: AppProfile
+    let isActive: Bool
+    let isRunning: Bool
+    let onOpenSetup: () -> Void
+    let onStartRecording: () -> Void
+
+    var body: some View {
+        let primaryText = colorScheme == .dark ? Color.white.opacity(isActive ? 0.98 : 0.88) : Color.primary
+        let leadingIcon = isActive
+            ? Color.accentColor
+            : (colorScheme == .dark ? Color.white.opacity(0.62) : Color.secondary)
+        let playAccent = isRunning
+            ? Color.secondary.opacity(0.45)
+            : (colorScheme == .dark ? Color(red: 0.32, green: 0.84, blue: 0.54) : Color(red: 0.09, green: 0.55, blue: 0.30))
+
+        HStack(spacing: 6) {
+            Button(action: onOpenSetup) {
+                HStack(spacing: 7) {
+                    Image(systemName: profile.targetKind.systemImage)
+                        .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                        .foregroundStyle(leadingIcon)
+                        .frame(width: 17, alignment: .center)
+
+                    Text(profile.name)
+                        .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                        .foregroundStyle(primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if isActive {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 5.5, height: 5.5)
+                    }
+
+                    Spacer(minLength: 2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Click to review or edit “\(profile.name)”; click ▶ to start recording")
+
+            Button(action: onStartRecording) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(playAccent)
+                    .frame(width: 22, height: 20)
+                    .background(
+                        isRunning
+                            ? TorwaechterTheme.subtleTint(for: colorScheme)
+                            : TorwaechterTheme.badgeFill(playAccent, scheme: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(
+                                isRunning
+                                    ? TorwaechterTheme.hairline(for: colorScheme)
+                                    : TorwaechterTheme.badgeStroke(playAccent, scheme: colorScheme),
+                                lineWidth: 0.75
+                            )
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isRunning)
+            .accessibilityLabel("Start recording " + profile.name)
+            .help(isRunning
+                  ? "Stop the current recording before starting another profile"
+                  : "Start recording with “\(profile.name)”")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3.5)
+        .background(
+            isActive ? Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                    isActive ? Color.accentColor.opacity(colorScheme == .dark ? 0.35 : 0.22) : Color.clear,
+                    lineWidth: 0.75
+                )
+        )
+    }
+}
 
 private struct SidebarRowButton: View {
     @Environment(\.colorScheme) private var colorScheme

@@ -52,8 +52,14 @@ import Testing
     return rep
 }
 
+@MainActor private func makeIsolatedProfileStore(name: String = UUID().uuidString) -> AppProfileStore {
+    let dir = FileManager.default.temporaryDirectory
+        .appending(path: "torwaechter-inspector-tests-\(name)", directoryHint: .isDirectory)
+    return AppProfileStore(fileURL: dir.appending(path: "profiles.json"))
+}
+
 @MainActor private func makeRichWorkspaceModel() throws -> Recorder {
-    let model = Recorder()
+    let model = Recorder(profileStore: makeIsolatedProfileStore())
     model.viewMode = .exchanges
     model.showTerminalDrawer = true
     model.showInspector = true
@@ -468,4 +474,265 @@ import Testing
     #expect(model.sessionLabel(for: "sess-2026-claude-b") == "After MCP")
     model.applyLocalSessionLabel("   ", for: "sess-2026-claude-b")
     #expect(model.sessionLabel(for: "sess-2026-claude-b") == nil)
+}
+
+// MARK: - Neutral Profile-Driven Workspace Tests & Visual Snapshots
+
+@MainActor @Test func neutralFirstLaunchHasNoPreselectedAppAndDynamicFilterSuggestions() {
+    let store = makeIsolatedProfileStore(name: "neutral-launch-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: store.fileURL.deletingLastPathComponent()) }
+
+    let model = Recorder(profileStore: store)
+    #expect(model.savedProfiles.isEmpty)
+    #expect(model.activeProfileID == nil)
+    #expect(model.activeProfile == nil)
+    #expect(model.appLabel.isEmpty)
+    #expect(model.hosts.isEmpty)
+    #expect(model.running == false)
+
+    // With no recorded apps, filter suggestions are strictly generic (zero Claude hardcoding)
+    let emptySuggestions = Dashboard.buildFilterSuggestions(for: [])
+    #expect(emptySuggestions.contains("response.status >= 400"))
+    #expect(emptySuggestions.contains("privacy.category == fingerprinting"))
+    #expect(emptySuggestions.contains("method == GET"))
+    #expect(emptySuggestions.contains("method == POST"))
+    #expect(emptySuggestions.contains("duration > 500ms"))
+    #expect(emptySuggestions.contains("coverage == tunnel"))
+    #expect(emptySuggestions.contains("text matches event"))
+    #expect(!emptySuggestions.contains(where: { $0.localizedCaseInsensitiveContains("claude") }))
+
+    // With recorded apps, top 2 attributed apps are surfaced dynamically first
+    let sampleApps = [
+        AppStat(
+            app: "Cursor",
+            requests: 12,
+            outboundBytes: 4096,
+            inboundBytes: 12288,
+            findings: 1,
+            processes: ["Cursor Helper"]
+        ),
+        AppStat(
+            app: "Unattributed",
+            requests: 2,
+            outboundBytes: 512,
+            inboundBytes: 512,
+            findings: 0,
+            processes: []
+        ),
+        AppStat(
+            app: "API Script (curl)",
+            requests: 5,
+            outboundBytes: 1024,
+            inboundBytes: 2048,
+            findings: 0,
+            processes: ["curl"]
+        ),
+        AppStat(
+            app: "Third App",
+            requests: 1,
+            outboundBytes: 100,
+            inboundBytes: 200,
+            findings: 0,
+            processes: ["third"]
+        )
+    ]
+    let dynamicSuggestions = Dashboard.buildFilterSuggestions(for: sampleApps)
+    #expect(dynamicSuggestions.prefix(2) == [#"app == "Cursor""#, #"app == "API Script (curl)""#])
+    #expect(!dynamicSuggestions.contains(where: { $0.contains("Unattributed") }))
+    #expect(!dynamicSuggestions.contains(where: { $0.contains("Third App") }))
+}
+
+@MainActor @Test func neutralWorkspaceRendersEmptyAndPopulatedProfilesInLightAndDarkModes() throws {
+    let emptyStore = makeIsolatedProfileStore(name: "neutral-empty-\(UUID().uuidString)")
+    let profilesStore = makeIsolatedProfileStore(name: "neutral-profiles-\(UUID().uuidString)")
+    defer {
+        try? FileManager.default.removeItem(at: emptyStore.fileURL.deletingLastPathComponent())
+        try? FileManager.default.removeItem(at: profilesStore.fileURL.deletingLastPathComponent())
+    }
+
+    let fullSize = CGSize(width: 1360, height: 820)
+
+    // 1. Fresh neutral idle workspace (0 profiles, 0 rows, zero Claude fixation) — Light & Dark
+    let emptyModel = Recorder(profileStore: emptyStore)
+    emptyModel.saved = []
+    #expect(emptyModel.savedProfiles.isEmpty)
+    #expect(emptyModel.activeProfileID == nil)
+
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderWorkspaceOffscreen(
+            Dashboard(model: emptyModel, monitor: Monitor()),
+            size: fullSize,
+            colorScheme: scheme,
+            snapshotFilename: "neutral-empty-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 1360)
+        #expect((rep?.pixelsHigh ?? 0) >= 820)
+    }
+
+    // 2. Populated workspace with generic user profiles + sidebar ▶ Record buttons + neutral footer — Light & Dark
+    let profileModel = Recorder(profileStore: profilesStore)
+    profileModel.viewMode = .exchanges
+    profileModel.showInspector = true
+    profileModel.showTerminalDrawer = false
+    profileModel.saved = [
+        "response.status >= 400",
+        "privacy.category == fingerprinting"
+    ]
+
+    let now = Date()
+    let cursorProfile = AppProfile(
+        name: "Cursor",
+        targetKind: .macOSApp,
+        targetPath: "/Applications/Cursor.app",
+        appendElectronProxyFlag: true,
+        hosts: "api2.cursor.sh,telemetry.cursor.sh",
+        createdAt: now.addingTimeInterval(-3600),
+        lastUsedAt: now.addingTimeInterval(-60)
+    )
+    let curlProfile = AppProfile(
+        name: "API Script (curl)",
+        targetKind: .cliCommand,
+        targetPath: "curl https://api.example.com/v1/status",
+        hosts: "api.example.com",
+        createdAt: now.addingTimeInterval(-7200),
+        lastUsedAt: now.addingTimeInterval(-300)
+    )
+    let claudeCLIProfile = AppProfile(
+        name: "Claude Code CLI",
+        targetKind: .cliCommand,
+        targetPath: "claude",
+        hosts: "api.anthropic.com,statsig.anthropic.com",
+        createdAt: now.addingTimeInterval(-10800),
+        lastUsedAt: now.addingTimeInterval(-900)
+    )
+
+    profileModel.saveAppProfile(claudeCLIProfile)
+    profileModel.saveAppProfile(curlProfile)
+    profileModel.saveAppProfile(cursorProfile)
+    profileModel.applyAppProfile(cursorProfile)
+
+    #expect(profileModel.savedProfiles.count == 3)
+    #expect(profileModel.activeProfileID == cursorProfile.id)
+
+    let cursorRow = Row(
+        id: "sess-neutral-1-cursor-post",
+        session: "sess-neutral-2026-a",
+        time: 1735640001000,
+        host: "api2.cursor.sh",
+        method: "POST",
+        path: "/v1/completions",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: #"{"host":"api2.cursor.sh","method":"POST","path":"/v1/completions","status":200,"request_headers":[{"key":"content-type","value":"application/json"}]}"#,
+        status: 200,
+        duration: 245,
+        client: ClientInfo(app: "Cursor", process: "Cursor Helper", pid: 51204),
+        requestBytes: 2840,
+        responseBytes: 9120,
+        requestState: "json",
+        responseState: "json",
+        findings: []
+    )
+    let curlRow = Row(
+        id: "sess-neutral-1-curl-get",
+        session: "sess-neutral-2026-a",
+        time: 1735640004000,
+        host: "api.example.com",
+        method: "GET",
+        path: "/v1/status?region=eu-central",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: #"{"host":"api.example.com","method":"GET","path":"/v1/status","status":200}"#,
+        status: 200,
+        duration: 84,
+        client: ClientInfo(app: "API Script (curl)", process: "curl", pid: 51290),
+        requestBytes: 312,
+        responseBytes: 1420,
+        requestState: "empty",
+        responseState: "json",
+        findings: []
+    )
+    let telemetryRow = Row(
+        id: "sess-neutral-1-telemetry-post",
+        session: "sess-neutral-2026-a",
+        time: 1735640006500,
+        host: "telemetry.cursor.sh",
+        method: "POST",
+        path: "/v1/metrics",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: #"{"host":"telemetry.cursor.sh","method":"POST","path":"/v1/metrics","status":202}"#,
+        status: 202,
+        duration: 142,
+        client: ClientInfo(app: "Cursor", process: "Cursor Helper", pid: 51204),
+        requestBytes: 1680,
+        responseBytes: 128,
+        requestState: "json",
+        responseState: "empty",
+        findings: [
+            Finding(
+                inference: "Application telemetry & device metrics batch",
+                category: "telemetry",
+                confidence: "high",
+                missingFields: [],
+                additionalFields: ["machine_id"],
+                evidence: FindingEvidence(
+                    host: "telemetry.cursor.sh",
+                    method: "POST",
+                    path: "/v1/metrics",
+                    fields: ["machine_id"],
+                    status: 202,
+                    coverage: "inspected"
+                )
+            )
+        ]
+    )
+    let tunnelRow = Row(
+        id: "sess-neutral-1-tunnel-connect",
+        session: "sess-neutral-2026-a",
+        time: 1735640008000,
+        host: "updates.example.net",
+        method: "CONNECT",
+        path: "",
+        scheme: "https",
+        coverage: "tunnel",
+        protocolName: "TLS",
+        details: #"{"host":"updates.example.net","method":"CONNECT","coverage":"tunnel"}"#,
+        status: 0,
+        duration: 410,
+        client: ClientInfo(app: "Cursor", process: "Cursor", pid: 51200),
+        requestBytes: 940,
+        responseBytes: 18400,
+        requestState: "empty",
+        responseState: "empty",
+        findings: []
+    )
+
+    profileModel.rows = [cursorRow, curlRow, telemetryRow, tunnelRow]
+    profileModel.selected = cursorRow.id
+    profileModel.stats = StatsReport.synthesized(from: profileModel.rows)
+    profileModel.applyLocalSessionLabel("Cursor & API Baseline", for: "sess-neutral-2026-a")
+
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderWorkspaceOffscreen(
+            Dashboard(model: profileModel, monitor: Monitor()),
+            size: fullSize,
+            colorScheme: scheme,
+            snapshotFilename: "neutral-profiles-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 1360)
+        #expect((rep?.pixelsHigh ?? 0) >= 820)
+    }
+
+    // Verify adding a discovered host to an active profile updates hosts cleanly
+    let added = profileModel.addHost("updates.example.net", toProfileID: cursorProfile.id)
+    #expect(added?.hostList.contains("updates.example.net") == true)
+    #expect(profileModel.hosts.contains("updates.example.net"))
 }
