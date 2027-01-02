@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct Reports: View {
     @ObservedObject var model: Recorder
+    @Environment(\.colorScheme) private var colorScheme
     @State private var first = ""
     @State private var second = ""
     @State private var format = "html"
@@ -49,13 +50,53 @@ struct Reports: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            // Workspace Header
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("Audit & Export")
+                            .font(.title2.bold())
+                        let policyAccent = includeUnredacted
+                            ? TorwaechterTheme.privacySeverityColor("medium", scheme: colorScheme)
+                            : TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
+                        Text(includeUnredacted ? "Unredacted Opt-In" : "Sanitized Default")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(policyAccent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(TorwaechterTheme.badgeFill(policyAccent, scheme: colorScheme), in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(TorwaechterTheme.badgeStroke(policyAccent, scheme: colorScheme), lineWidth: 0.75)
+                            )
+                    }
+                    Text("Generate session evidence reports, compare destination diffs, and export sanitized artifacts safely.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if !sessions.isEmpty {
+                    Text("\(sessions.count) \(sessions.count == 1 ? "session" : "sessions")")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(TorwaechterTheme.subtleTint(for: colorScheme), in: Capsule())
+                }
+            }
+
             // Section 1: Audit & Compare
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     TorwaechterStepBadge(number: 1)
-                    Text("Audit & Compare")
-                        .font(.subheadline.weight(.semibold))
+                    ProSectionHeader(
+                        title: "Audit & Compare",
+                        systemImage: "doc.text.magnifyingglass",
+                        badge: first.isEmpty ? nil : first,
+                        tint: .accentColor
+                    )
                 }
                 HStack(spacing: 8) {
                     pick("Session", selection: $first)
@@ -76,14 +117,25 @@ struct Reports: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .torwaechterCard(cornerRadius: 12, padding: 12)
+            .torwaechterCard(cornerRadius: 12, padding: 13)
 
             // Section 2: Export
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    TorwaechterStepBadge(number: 2)
-                    Text(includeUnredacted ? "Unredacted Export" : "Sanitized Export")
-                        .font(.subheadline.weight(.semibold))
+                    TorwaechterStepBadge(
+                        number: 2,
+                        accent: includeUnredacted
+                            ? TorwaechterTheme.privacySeverityColor("medium", scheme: colorScheme)
+                            : .accentColor
+                    )
+                    ProSectionHeader(
+                        title: includeUnredacted ? "Unredacted Export" : "Sanitized Export",
+                        systemImage: includeUnredacted ? "exclamationmark.shield" : "lock.shield",
+                        badge: format.uppercased(),
+                        tint: includeUnredacted
+                            ? TorwaechterTheme.privacySeverityColor("medium", scheme: colorScheme)
+                            : TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
+                    )
                     HelpPopoverButton(
                         title: "Exports & Preview Requirement",
                         message: "Exports are sanitized by default so secrets, headers, bodies, and routes stay excluded when sharing. Enable \"Include unredacted local data\" only when you explicitly want full local records written to disk.",
@@ -135,14 +187,15 @@ struct Reports: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .torwaechterCard(cornerRadius: 12, padding: 12)
+            .torwaechterCard(
+                tint: includeUnredacted ? TorwaechterTheme.privacySeverityColor("medium", scheme: colorScheme) : nil,
+                cornerRadius: 12,
+                padding: 13
+            )
 
             // Output Header & Viewer
-            HStack {
-                Text("Output")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
+            HStack(spacing: 8) {
+                ProSectionHeader(title: "Report Output", systemImage: "terminal")
                 Button(copiedOutput ? "Copied" : "Copy Output", systemImage: copiedOutput ? "checkmark" : "doc.on.doc") {
                     let pb = NSPasteboard.general
                     pb.clearContents()
@@ -163,26 +216,33 @@ struct Reports: View {
             ScrollView([.vertical, .horizontal]) {
                 Text(result)
                     .textSelection(.enabled)
-                    .font(.system(.body, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDefaultFg)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                    .padding(12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(
+                TorwaechterTheme.consoleBackground(for: colorScheme),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                    .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
             )
         }
-        .padding()
+        .padding(18)
         .disabled(busy)
-        .frame(minWidth: 760, minHeight: 460)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 520, minHeight: 460)
+        .background(TorwaechterTheme.canvasBackground(for: colorScheme))
         .onAppear {
             first = model.session ?? model.current?.session ?? sessions.first ?? ""
             if second.isEmpty || second == first {
                 second = sessions.first(where: { $0 != first }) ?? ""
             }
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
         }
     }
 }

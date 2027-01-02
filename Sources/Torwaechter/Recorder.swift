@@ -11,8 +11,20 @@ import SwiftUI
     @Published var directSockets: DirectSocketSummary?
     @Published var viewMode: ViewMode = .visualize
     @Published var showTerminalDrawer: Bool = false
+    @Published var showInspector: Bool = true
     @Published var selectedApp: String?
-    @Published var running = false
+    @Published var running = false {
+        didSet {
+            if running {
+                if recordingStartedAt == nil {
+                    recordingStartedAt = Date()
+                }
+            } else {
+                recordingStartedAt = nil
+            }
+        }
+    }
+    @Published var recordingStartedAt: Date?
     @Published var paused = false
     @Published var message = "Ready"
     @Published var filter = ""
@@ -37,6 +49,7 @@ import SwiftUI
     @Published var session: String?
     @Published var saved = UserDefaults.standard.stringArray(forKey: "filters") ?? []
     @Published var requestRecordSetup = false
+    @Published var requestClaudeWizard = false
     @Published var appearance = AppearanceMode(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
     }
@@ -184,6 +197,7 @@ import SwiftUI
             )
             clearPublicRoot()
             stdoutBuffer = ""
+            recordingStartedAt = nil
             inflight = nil
             lostRecords = 0
             directSockets = nil
@@ -239,6 +253,7 @@ import SwiftUI
                     self?.clearPublicRoot()
                     self?.child = nil
                     self?.running = false
+                    self?.recordingStartedAt = nil
                     self?.openTerminalOnStart = false
                     self?.inflight = nil
                     self?.message = process.terminationStatus == 0 ? "Stopped" : "Recording failed"
@@ -299,6 +314,7 @@ import SwiftUI
             }
             if let boundPort = obj["port"] as? Int {
                 port = String(boundPort)
+                recordingStartedAt = Date()
                 running = true
                 if openTerminalOnStart {
                     openTerminalOnStart = false
@@ -349,13 +365,16 @@ import SwiftUI
 
     func stop() {
         stopDirectSocketWatcher()
-        if child?.isRunning == true { child?.interrupt() }
+        if child?.isRunning == true {
+            child?.interrupt()
+        } else if child == nil {
+            running = false
+            recordingStartedAt = nil
+        }
     }
 
     func runInScopedTerminal() {
-        if viewMode != .terminal {
-            showTerminalDrawer = true
-        }
+        showTerminalDrawer = true
         terminal.run(command: scopedLaunchCommand)
     }
 
