@@ -45,6 +45,7 @@ enum FieldCaptureStatus: String, Sendable, CaseIterable, Identifiable {
 enum FieldOrigin: String, Sendable {
     case query = "Query"
     case body = "Body"
+    case response = "Resp"
 }
 
 struct ExtractedField: Identifiable, Sendable, Equatable, Hashable {
@@ -78,6 +79,28 @@ struct FingerprintingGridSummary: Sendable, Equatable {
     let cells: [BaselineGridItem]
 }
 
+struct LLMTurnPreview: Identifiable, Sendable, Equatable {
+    let id: Int
+    let role: String
+    let text: String
+    let toolCalls: [String]
+    let hasToolResult: Bool
+
+    init(
+        id: Int,
+        role: String,
+        text: String,
+        toolCalls: [String] = [],
+        hasToolResult: Bool = false
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.toolCalls = toolCalls
+        self.hasToolResult = hasToolResult
+    }
+}
+
 struct LLMExchangeSummary: Sendable, Equatable {
     let format: String
     let model: String?
@@ -92,6 +115,42 @@ struct LLMExchangeSummary: Sendable, Equatable {
     let toolsUsed: [String]
     let eventCount: Int?
     let assistantPreview: String?
+    let systemPromptPreview: String?
+    let turnPreviews: [LLMTurnPreview]
+
+    init(
+        format: String,
+        model: String?,
+        stopReason: String?,
+        inputTokens: Int?,
+        outputTokens: Int?,
+        cacheReadTokens: Int?,
+        cacheCreationTokens: Int?,
+        messageCount: Int?,
+        systemChars: Int?,
+        declaredTools: [String],
+        toolsUsed: [String],
+        eventCount: Int?,
+        assistantPreview: String?,
+        systemPromptPreview: String? = nil,
+        turnPreviews: [LLMTurnPreview] = []
+    ) {
+        self.format = format
+        self.model = model
+        self.stopReason = stopReason
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheCreationTokens = cacheCreationTokens
+        self.messageCount = messageCount
+        self.systemChars = systemChars
+        self.declaredTools = declaredTools
+        self.toolsUsed = toolsUsed
+        self.eventCount = eventCount
+        self.assistantPreview = assistantPreview
+        self.systemPromptPreview = systemPromptPreview
+        self.turnPreviews = turnPreviews
+    }
 
     var hasUsage: Bool {
         inputTokens != nil || outputTokens != nil || cacheReadTokens != nil || cacheCreationTokens != nil
@@ -109,6 +168,82 @@ enum DetailFieldExtractor {
         return s
     }
 
+    private static func extractTurnPreview(_ value: JSONValue, index: Int) -> LLMTurnPreview {
+        guard case .object(let obj) = value else {
+            return LLMTurnPreview(id: index, role: "unknown", text: String(value.scalarString.prefix(500)))
+        }
+        let role = stringValue(obj["role"]) ?? "unknown"
+        var textParts: [String] = []
+        var toolCalls: [String] = []
+        var hasToolResult = false
+
+        switch obj["content"] {
+        case .string(let s):
+            if !s.isEmpty { textParts.append(s) }
+        case .array(let blocks):
+            for block in blocks {
+                if case .object(let b) = block {
+                    let bType = stringValue(b["type"]) ?? ""
+                    if let text = stringValue(b["text"]) {
+                        textParts.append(text)
+                    } else if bType == "tool_use", let name = stringValue(b["name"]) {
+                        if !toolCalls.contains(name) { toolCalls.append(name) }
+                        if case .object(let input) = b["input"], !input.isEmpty {
+                            let summary = input.keys.sorted().prefix(3).compactMap { key -> String? in
+                                guard let val = input[key] else { return nil }
+                                return "\(key)=\(String(val.scalarString.prefix(48)))"
+                            }.joined(separator: ", ")
+                            textParts.append("[\(name)(\(summary))]")
+                        } else {
+                            textParts.append("[tool_use: \(name)]")
+                        }
+                    } else if bType == "tool_result" {
+                        hasToolResult = true
+                        if let contentStr = stringValue(b["content"]) {
+                            textParts.append("[tool_result] \(contentStr)")
+                        } else if case .array(let nested) = b["content"] {
+                            let inner = nested.compactMap { item -> String? in
+                                if case .object(let itemObj) = item { return stringValue(itemObj["text"]) }
+                                return nil
+                            }.joined(separator: " ")
+                            textParts.append(inner.isEmpty ? "[tool_result]" : "[tool_result] \(inner)")
+                        } else {
+                            textParts.append("[tool_result]")
+                        }
+                    } else if !bType.isEmpty {
+                        textParts.append("[\(bType)]")
+                    }
+                }
+            }
+        default:
+            if let scalar = obj["content"]?.scalarString, !scalar.isEmpty {
+                textParts.append(scalar)
+            }
+        }
+
+        // Handle OpenAI-style `tool_calls` array on assistant messages
+        if case .array(let calls) = obj["tool_calls"] {
+            for call in calls {
+                if case .object(let callObj) = call,
+                   case .object(let fn) = callObj["function"],
+                   let name = stringValue(fn["name"]) {
+                    if !toolCalls.contains(name) { toolCalls.append(name) }
+                    textParts.append("[tool_call: \(name)]")
+                }
+            }
+        }
+
+        let joined = textParts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipped = joined.count > 500 ? String(joined.prefix(500)) + "…" : joined
+        return LLMTurnPreview(
+            id: index,
+            role: role,
+            text: clipped,
+            toolCalls: toolCalls,
+            hasToolResult: hasToolResult
+        )
+    }
+
     static func llmSummary(for row: Row) -> LLMExchangeSummary? {
         var format = ""
         var modelName: String?
@@ -123,6 +258,8 @@ enum DetailFieldExtractor {
         var toolsUsed: [String] = []
         var eventCount: Int?
         var assistantPreview: String?
+        var systemPromptPreview: String?
+        var turnPreviews: [LLMTurnPreview] = []
 
         if case .object(let req) = row.requestBody {
             let looksLikeLLM = req["messages"] != nil && (req["model"] != nil || row.path.contains("/messages") || row.path.contains("/chat/completions"))
@@ -131,19 +268,43 @@ enum DetailFieldExtractor {
                 modelName = stringValue(req["model"])
                 if case .array(let msgs) = req["messages"] {
                     messageCount = msgs.count
+                    turnPreviews = msgs.enumerated().map { idx, msg in
+                        extractTurnPreview(msg, index: idx)
+                    }
+                    // OpenAI-style system role inside messages array
+                    if systemPromptPreview == nil {
+                        let sysMsgs = msgs.compactMap { msg -> String? in
+                            guard case .object(let obj) = msg, stringValue(obj["role"]) == "system" else { return nil }
+                            return stringValue(obj["content"])
+                        }
+                        if !sysMsgs.isEmpty {
+                            let combined = sysMsgs.joined(separator: "\n\n")
+                            systemChars = combined.count
+                            systemPromptPreview = combined.count > 1800 ? String(combined.prefix(1800)) + "…" : combined
+                        }
+                    }
                 }
                 if let sys = req["system"] {
                     switch sys {
                     case .string(let s):
                         systemChars = s.count
+                        if !s.isEmpty {
+                            systemPromptPreview = s.count > 1800 ? String(s.prefix(1800)) + "…" : s
+                        }
                     case .array(let arr):
+                        var pieces: [String] = []
                         var total = 0
                         for item in arr {
                             if case .object(let obj) = item, case .string(let text) = obj["text"] {
                                 total += text.count
+                                if !text.isEmpty { pieces.append(text) }
                             }
                         }
-                        if total > 0 { systemChars = total }
+                        if total > 0 {
+                            systemChars = total
+                            let combined = pieces.joined(separator: "\n\n")
+                            systemPromptPreview = combined.count > 1800 ? String(combined.prefix(1800)) + "…" : combined
+                        }
                     default:
                         break
                     }
@@ -238,7 +399,9 @@ enum DetailFieldExtractor {
             declaredTools: declaredTools,
             toolsUsed: toolsUsed,
             eventCount: eventCount,
-            assistantPreview: assistantPreview
+            assistantPreview: assistantPreview,
+            systemPromptPreview: systemPromptPreview,
+            turnPreviews: turnPreviews
         )
     }
 
@@ -273,12 +436,60 @@ enum DetailFieldExtractor {
         return result
     }
 
+    static func extractResponse(from row: Row) -> [ExtractedField] {
+        guard let body = row.responseBody else { return [] }
+        return body.flattened().enumerated().map { idx, flat in
+            ExtractedField(
+                id: "rb-\(idx)-\(flat.keyPath)",
+                keyPath: flat.keyPath,
+                value: flat.value,
+                status: classify(value: flat.value),
+                origin: .response
+            )
+        }
+    }
+
     static func grouped(from row: Row) -> [(status: FieldCaptureStatus, fields: [ExtractedField])] {
         let all = extract(from: row)
         return FieldCaptureStatus.allCases.compactMap { status in
             let items = all.filter { $0.status == status }
             return items.isEmpty ? nil : (status, items)
         }
+    }
+
+    static func groupedResponse(from row: Row) -> [(status: FieldCaptureStatus, fields: [ExtractedField])] {
+        let all = extractResponse(from: row)
+        return FieldCaptureStatus.allCases.compactMap { status in
+            let items = all.filter { $0.status == status }
+            return items.isEmpty ? nil : (status, items)
+        }
+    }
+
+    static func prettyPrintedJSON(_ value: JSONValue) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if let data = try? encoder.encode(value),
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        return value.scalarString
+    }
+
+    static func prettyPrintedJSONString(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return raw }
+        if !trimmed.contains("\n"),
+           let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data),
+           JSONSerialization.isValidJSONObject(obj),
+           let formatted = try? JSONSerialization.data(
+               withJSONObject: obj,
+               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+           ),
+           let str = String(data: formatted, encoding: .utf8) {
+            return str
+        }
+        return raw
     }
 
     static func fingerprintingGrid(for row: Row) -> FingerprintingGridSummary? {
@@ -333,74 +544,137 @@ enum DetailFieldExtractor {
     }
 }
 
-// MARK: - 3-Tab Detail Inspector View
+// MARK: - 4-Tab Pro Detail Inspector
 
 enum DetailTab: String, CaseIterable, Sendable, Identifiable {
-    case whatLeft = "What Left"
-    case connection = "Connection & Trust"
-    case rawJSON = "Raw JSON"
+    case overview = "Overview"
+    case headers = "Headers"
+    case payload = "JSON"
+    case connection = "Trust"
+
+    // Backward-compatibility aliases for existing callers and tests
+    static let whatLeft: DetailTab = .overview
+    static let rawJSON: DetailTab = .payload
 
     var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .overview: "shield.lefthalf.filled"
+        case .headers: "list.bullet.rectangle"
+        case .payload: "curlybraces"
+        case .connection: "lock.shield"
+        }
+    }
+
+    var tooltip: String {
+        switch self {
+        case .overview: "Overview & Privacy — LLM summary, privacy inferences, 78-field Sift baseline, and grouped fields"
+        case .headers: "Headers & Query — searchable request headers, response headers, and URL query parameters"
+        case .payload: "JSON & Payload — syntax-highlighted request body, response body, and full exchange record"
+        case .connection: "Connection & Trust — app attribution, visibility tier, primary failure evidence, and byte breakdown"
+        }
+    }
+}
+
+enum PayloadSource: String, CaseIterable, Sendable, Identifiable {
+    case request = "Request"
+    case response = "Response"
+    case fullRecord = "Full Record"
+
+    var id: String { rawValue }
+
+    static func defaultSource(for row: Row) -> PayloadSource {
+        if row.requestBody != nil { return .request }
+        if row.responseBody != nil { return .response }
+        return .fullRecord
+    }
 }
 
 struct DetailInspector: View {
     @ObservedObject var model: Recorder
-    @State private var tab: DetailTab = .whatLeft
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var tab: DetailTab
+    @State private var payloadSource: PayloadSource?
+    @State private var jsonSearchText: String
+    @State private var headerSearchText: String
     @State private var copiedJSON = false
 
-    init(model: Recorder, initialTab: DetailTab = .whatLeft) {
+    init(
+        model: Recorder,
+        initialTab: DetailTab = .overview,
+        initialPayloadSource: PayloadSource? = nil,
+        initialJSONSearch: String = "",
+        initialHeaderSearch: String = ""
+    ) {
         self.model = model
         self._tab = State(initialValue: initialTab)
+        self._payloadSource = State(initialValue: initialPayloadSource)
+        self._jsonSearchText = State(initialValue: initialJSONSearch)
+        self._headerSearchText = State(initialValue: initialHeaderSearch)
     }
 
     var body: some View {
         Group {
             if let item = model.current {
                 VStack(spacing: 0) {
-                    // Pinned Exchange Header & Tab Selector
+                    // Pinned Pro Exchange Header & 4-Tab Bar
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .center, spacing: 7) {
-                            HTTPMethodBadge(method: item.method)
+                        HStack(alignment: .center, spacing: 6) {
+                            ProMethodPill(method: item.method)
                             Text(item.host)
-                                .font(.headline)
+                                .font(.system(size: 13, weight: .semibold))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            Spacer(minLength: 6)
+                            Spacer(minLength: 4)
+                            ProStatusBadge(status: item.status, tier: item.visibilityTier)
+                            ProLatencyBadge(ms: item.duration)
+                        }
+
+                        HStack(alignment: .center, spacing: 6) {
+                            if !item.path.isEmpty {
+                                Text(item.path)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                            } else {
+                                Text(item.protocolName.isEmpty ? "CONNECT tunnel" : item.protocolName)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
                             VisibilityTierBadge(tier: item.visibilityTier)
                         }
 
-                        if !item.path.isEmpty {
-                            Text(item.path)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .textSelection(.enabled)
-                        }
-
-                        Picker("Inspector tab", selection: $tab) {
-                            ForEach(DetailTab.allCases) { t in
-                                Text(t.rawValue).tag(t)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                        InspectorTabStrip(selection: $tab, row: item)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(.bar)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(TorwaechterTheme.elevatedBackground(for: colorScheme))
 
-                    Divider()
+                    Rectangle()
+                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                        .frame(height: 1)
 
                     switch tab {
-                    case .whatLeft:
-                        WhatLeftTabView(row: item, onViewFailureEvidence: { tab = .connection })
+                    case .overview:
+                        OverviewTabView(row: item, onViewFailureEvidence: { tab = .connection })
+                    case .headers:
+                        HeadersTabView(row: item, searchText: $headerSearchText)
+                    case .payload:
+                        PayloadJSONTabView(
+                            row: item,
+                            selectedSource: $payloadSource,
+                            searchText: $jsonSearchText,
+                            copied: $copiedJSON
+                        )
                     case .connection:
                         ConnectionTrustTabView(row: item)
-                    case .rawJSON:
-                        RawJSONTabView(details: item.details, copied: $copiedJSON)
                     }
                 }
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(TorwaechterTheme.canvasBackground(for: colorScheme))
             } else {
                 ContentUnavailableView(
                     "Select an exchange",
@@ -408,23 +682,113 @@ struct DetailInspector: View {
                     description: Text("Click a host, timeline marker, or exchange row to inspect what left your Mac.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(TorwaechterTheme.canvasBackground(for: colorScheme))
             }
         }
         .onChange(of: model.selected) { _, _ in
             copiedJSON = false
+            payloadSource = nil
         }
     }
 }
 
-// MARK: - Tab 1: What Left
+private struct InspectorTabStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Binding var selection: DetailTab
+    let row: Row
 
-private struct WhatLeftTabView: View {
+    private func badgeCount(for tab: DetailTab) -> Int? {
+        switch tab {
+        case .overview:
+            return row.findings.isEmpty ? nil : row.findings.count
+        case .headers:
+            let total = row.requestHeaders.count + row.responseHeaders.count + row.query.count
+            return total > 0 ? total : nil
+        case .payload:
+            return nil
+        case .connection:
+            return (row.tlsFailure != nil || row.tunnelFailure != nil) ? 1 : nil
+        }
+    }
+
+    var body: some View {
+        let containerShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        HStack(spacing: 3) {
+            ForEach(DetailTab.allCases) { item in
+                let isSelected = (selection == item)
+                let count = badgeCount(for: item)
+                let isErrorBadge = (item == .connection && count != nil)
+                Button {
+                    selection = item
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: item.systemImage)
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(item.rawValue)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                        if let count {
+                            Text("\(count)")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(
+                                    isErrorBadge
+                                        ? TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+                                        : (isSelected ? Color.accentColor : Color.secondary)
+                                )
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (isErrorBadge
+                                        ? TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+                                        : (isSelected ? Color.accentColor : Color.secondary)
+                                    ).opacity(colorScheme == .dark ? 0.20 : 0.12),
+                                    in: Capsule()
+                                )
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 5)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .background(
+                        isSelected ? TorwaechterTheme.cardBackground(for: colorScheme) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? TorwaechterTheme.hairline(for: colorScheme) : Color.clear,
+                                lineWidth: 1
+                            )
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(item.tooltip)
+            }
+        }
+        .padding(3)
+        .background(TorwaechterTheme.subtleTint(for: colorScheme), in: containerShape)
+        .overlay(
+            containerShape.strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Tab 1: Overview & Privacy
+
+private struct OverviewTabView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let row: Row
     let onViewFailureEvidence: () -> Void
 
     private var groups: [(status: FieldCaptureStatus, fields: [ExtractedField])] {
         DetailFieldExtractor.grouped(from: row)
+    }
+
+    private var responseGroups: [(status: FieldCaptureStatus, fields: [ExtractedField])] {
+        DetailFieldExtractor.groupedResponse(from: row)
     }
 
     private var fingerprintGrid: FingerprintingGridSummary? {
@@ -441,7 +805,7 @@ private struct WhatLeftTabView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 if isFailureTier {
                     FailureHighlightCard(row: row, onViewFailureEvidence: onViewFailureEvidence)
                 }
@@ -451,195 +815,437 @@ private struct WhatLeftTabView: View {
                 }
 
                 if !row.findings.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Label("Observed Inferences", systemImage: "exclamationmark.shield.fill")
-                                .font(.subheadline.bold())
-                            Spacer()
-                            Text("\(row.findings.count)")
-                                .font(.caption.bold().monospacedDigit())
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Color.orange.opacity(0.15), in: Capsule())
-                                .foregroundStyle(.orange)
-                        }
-
-                        Divider()
-
+                    ProCard(padding: 12) {
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(row.findings) { finding in
-                                HStack(alignment: .top, spacing: 8) {
-                                    CategoryBadge(category: finding.category)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(finding.inference)
-                                            .font(.callout.weight(.medium))
-                                        Text("Confidence: \(finding.confidence)")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .help("Rule match strength (high/medium/low) based on host, path, and observed field evidence.")
+                            ProSectionHeader(
+                                title: "Privacy Inferences",
+                                systemImage: "exclamationmark.shield.fill",
+                                count: row.findings.count,
+                                tint: TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+                            )
+
+                            Rectangle()
+                                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                                .frame(height: 1)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(row.findings) { finding in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        CategoryBadge(category: finding.category)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(finding.inference)
+                                                .font(.callout.weight(.medium))
+                                            HStack(spacing: 5) {
+                                                let sevColor = TorwaechterTheme.privacySeverityColor(finding.confidence, scheme: colorScheme)
+                                                Text(finding.confidence.uppercased())
+                                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                                    .foregroundStyle(sevColor)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(TorwaechterTheme.badgeFill(sevColor, scheme: colorScheme), in: Capsule())
+                                                Text("rule match confidence")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .help("Rule match strength (high/medium/low/route-only) based on host, path, and observed field evidence.")
+                                        }
+                                        Spacer(minLength: 0)
                                     }
-                                    Spacer()
-                                }
-                                if finding.id != row.findings.last?.id {
-                                    Divider().opacity(0.4)
+                                    if finding.id != row.findings.last?.id {
+                                        Rectangle()
+                                            .fill(TorwaechterTheme.hairline(for: colorScheme))
+                                            .frame(height: 1)
+                                            .opacity(0.6)
+                                    }
                                 }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .torwaechterCard(padding: 12)
                 }
 
                 if let grid = fingerprintGrid {
                     FingerprintingBaselineCard(summary: grid)
                 }
 
-                if groups.isEmpty {
+                if groups.isEmpty && responseGroups.isEmpty {
                     if !isFailureTier {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label(
-                                row.visibilityTier == .opaqueTunnel
-                                    ? "Opaque encrypted tunnel — no payload fields visible"
-                                    : "No outbound query or JSON body fields captured",
-                                systemImage: row.visibilityTier == .opaqueTunnel ? "lock.fill" : "doc.text"
-                            )
-                            .font(.callout.weight(.medium))
+                        ProCard(padding: 12) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label(
+                                    row.visibilityTier == .opaqueTunnel
+                                        ? "Opaque encrypted tunnel — no payload fields visible"
+                                        : "No outbound query or JSON body fields captured",
+                                    systemImage: row.visibilityTier == .opaqueTunnel ? "lock.fill" : "doc.text"
+                                )
+                                .font(.callout.weight(.medium))
 
-                            if row.visibilityTier == .opaqueTunnel {
-                                Text("Only host, timing, and directional byte counts are recorded for encrypted tunnels. Add this host under Inspect HTTPS hosts in Record Setup to opt it into inspection.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else if !row.requestState.isEmpty {
-                                Text("Request body state: \(row.requestState) (\(ByteFormatter.format(row.requestBytes)))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                if row.visibilityTier == .opaqueTunnel {
+                                    Text("Only host, timing, and directional byte counts are recorded for encrypted tunnels. Add this host under Inspect HTTPS hosts in Record Setup to opt it into inspection.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else if !row.requestState.isEmpty {
+                                    Text("Request body state: \(row.requestState) (\(ByteFormatter.format(row.requestBytes)))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .torwaechterCard(padding: 12)
                     }
                 } else {
-                    HStack(spacing: 6) {
-                        Text("Captured Outbound Fields")
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                        HelpPopoverButton(
-                            title: "Field Capture States",
-                            message: "All listed fields were sent by the app. Retained values were saved as observed. Redacted credential values were detected as secrets (tokens, keys, auth) and scrubbed before saving. Withheld by profile values were intentionally omitted from storage by your active privacy profile (e.g. metadata or audit)."
-                        )
-                        Spacer()
+                    if !groups.isEmpty {
+                        HStack(spacing: 6) {
+                            ProSectionHeader(title: "Captured Request Fields", systemImage: "arrow.up.right")
+                            HelpPopoverButton(
+                                title: "Field Capture States",
+                                message: "All listed fields were sent by the app. Retained values were saved as observed. Redacted credential values were detected as secrets (tokens, keys, auth) and scrubbed before saving. Withheld by profile values were intentionally omitted from storage by your active privacy profile (e.g. metadata or audit)."
+                            )
+                        }
+
+                        ForEach(groups, id: \.status) { group in
+                            FieldGroupCard(status: group.status, fields: group.fields)
+                        }
                     }
 
-                    ForEach(groups, id: \.status) { group in
-                        FieldGroupCard(status: group.status, fields: group.fields)
+                    if !responseGroups.isEmpty {
+                        ProSectionHeader(title: "Captured Response Fields", systemImage: "arrow.down.left")
+                        ForEach(responseGroups, id: \.status) { group in
+                            FieldGroupCard(status: group.status, fields: group.fields)
+                        }
                     }
                 }
             }
-            .padding(14)
+            .padding(12)
         }
     }
 }
 
 private struct LLMSummaryCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let summary: LLMExchangeSummary
+    @State private var showSystemPrompt = false
+    @State private var showConversationTurns = false
+    @State private var copiedSystem = false
+
+    private var accentColor: Color {
+        TorwaechterTheme.categoryColor("api", scheme: colorScheme)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Label("LLM API Summary", systemImage: "sparkles")
-                    .font(.subheadline.bold())
-                Spacer()
-                if let model = summary.model {
-                    Text(model)
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
-                }
-                if let stop = summary.stopReason {
-                    Text(stop)
-                        .font(.caption2.monospaced())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.quaternary, in: Capsule())
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if summary.hasUsage {
-                HStack(spacing: 8) {
-                    if let input = summary.inputTokens {
-                        TokenPill(label: "In", count: input, color: .blue)
-                    }
-                    if let output = summary.outputTokens {
-                        TokenPill(label: "Out", count: output, color: .green)
-                    }
-                    if let cacheRead = summary.cacheReadTokens, cacheRead > 0 {
-                        TokenPill(label: "Cache R", count: cacheRead, color: .purple)
-                    }
-                    if let cacheWrite = summary.cacheCreationTokens, cacheWrite > 0 {
-                        TokenPill(label: "Cache W", count: cacheWrite, color: .orange)
-                    }
-                    Spacer()
-                }
-            }
-
-            HStack(spacing: 12) {
-                if let msgs = summary.messageCount {
-                    Label("\(msgs) messages", systemImage: "bubble.left.and.bubble.right")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let sys = summary.systemChars {
-                    Label("System: \(sys) chars", systemImage: "doc.plaintext")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if !summary.declaredTools.isEmpty {
-                    Label("\(summary.declaredTools.count) tools", systemImage: "wrench.and.screwdriver")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let events = summary.eventCount {
-                    Label("\(events) SSE events", systemImage: "waveform.path")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if !summary.toolsUsed.isEmpty {
+        ProCard(tint: accentColor, padding: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    Text("Tools invoked:")
-                        .font(.caption2.weight(.semibold))
+                    Image(systemName: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                    Text("LLM SUMMARY")
+                        .font(.system(size: 11, weight: .semibold))
+                        .tracking(0.5)
                         .foregroundStyle(.secondary)
-                    ForEach(summary.toolsUsed, id: \.self) { tool in
-                        Text(tool)
-                            .font(.caption2.monospaced().weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let model = summary.model {
+                        Text(model)
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(TorwaechterTheme.badgeFill(accentColor, scheme: colorScheme), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(TorwaechterTheme.badgeStroke(accentColor, scheme: colorScheme), lineWidth: 0.75)
+                            )
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    if let stop = summary.stopReason {
+                        let stopTint = stop == "tool_use"
+                            ? TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+                            : Color.secondary
+                        Text(stop)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(stopTint)
                             .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.orange)
+                            .padding(.vertical, 2.5)
+                            .background(TorwaechterTheme.badgeFill(stopTint, scheme: colorScheme), in: Capsule())
+                            .fixedSize()
+                    }
+                }
+
+                if summary.hasUsage {
+                    FlowChipLayout(spacing: 6) {
+                        if let input = summary.inputTokens {
+                            TokenPill(
+                                label: "in",
+                                count: input,
+                                color: TorwaechterTheme.methodColor("GET", scheme: colorScheme)
+                            )
+                        }
+                        if let output = summary.outputTokens {
+                            TokenPill(
+                                label: "out",
+                                count: output,
+                                color: TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+                            )
+                        }
+                        if let cacheRead = summary.cacheReadTokens, cacheRead > 0 {
+                            TokenPill(
+                                label: "cache read",
+                                count: cacheRead,
+                                color: TorwaechterTheme.categoryColor("telemetry", scheme: colorScheme)
+                            )
+                        }
+                        if let cacheWrite = summary.cacheCreationTokens, cacheWrite > 0 {
+                            TokenPill(
+                                label: "cache write",
+                                count: cacheWrite,
+                                color: TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+                            )
+                        }
+                    }
+                }
+
+                FlowChipLayout(spacing: 10) {
+                    if let msgs = summary.messageCount {
+                        Label("\(msgs) turn\(msgs == 1 ? "" : "s")", systemImage: "bubble.left.and.bubble.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let sys = summary.systemChars {
+                        Label("System: \(sys) chars", systemImage: "doc.plaintext")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    if !summary.declaredTools.isEmpty {
+                        Label("\(summary.declaredTools.count) declared tool\(summary.declaredTools.count == 1 ? "" : "s")", systemImage: "wrench.and.screwdriver")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let events = summary.eventCount {
+                        Label("\(events) SSE events", systemImage: "waveform.path")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !summary.toolsUsed.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("TOOLS INVOKED")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .tracking(0.45)
+                            .foregroundStyle(.secondary)
+                        FlowChipLayout(spacing: 5) {
+                            let toolAccent = TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+                            ForEach(summary.toolsUsed, id: \.self) { tool in
+                                HStack(spacing: 3) {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 8.5))
+                                    Text(tool)
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                }
+                                .foregroundStyle(toolAccent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(TorwaechterTheme.badgeFill(toolAccent, scheme: colorScheme), in: Capsule())
+                                .overlay(
+                                    Capsule().strokeBorder(TorwaechterTheme.badgeStroke(toolAccent, scheme: colorScheme), lineWidth: 0.75)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if !summary.declaredTools.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("DECLARED TOOLS")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .tracking(0.45)
+                            .foregroundStyle(.secondary)
+                        FlowChipLayout(spacing: 5) {
+                            ForEach(summary.declaredTools.prefix(12), id: \.self) { tool in
+                                let wasUsed = summary.toolsUsed.contains(tool)
+                                let chipColor = wasUsed
+                                    ? TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+                                    : TorwaechterTheme.categoryColor("sdk", scheme: colorScheme)
+                                Text(tool)
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(chipColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(TorwaechterTheme.badgeFill(chipColor, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            if summary.declaredTools.count > 12 {
+                                Text("+\(summary.declaredTools.count - 12) more")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                if let sysPreview = summary.systemPromptPreview, !sysPreview.isEmpty {
+                    Rectangle()
+                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                        .frame(height: 1)
+
+                    DisclosureGroup(isExpanded: $showSystemPrompt) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("\(summary.systemChars ?? sysPreview.count) characters")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    ScopedLauncher.copyToPasteboard(sysPreview)
+                                    copiedSystem = true
+                                } label: {
+                                    Label(copiedSystem ? "Copied" : "Copy", systemImage: copiedSystem ? "checkmark" : "doc.on.doc")
+                                        .font(.caption2)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            Text(sysPreview)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(
+                                    TorwaechterTheme.consoleBackground(for: colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                                )
+                        }
+                        .padding(.top, 6)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.plaintext")
+                                .font(.caption)
+                                .foregroundStyle(accentColor)
+                            Text("System Prompt Preview")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            if let chars = summary.systemChars {
+                                Text("\(chars) chars")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                if !summary.turnPreviews.isEmpty || (summary.assistantPreview != nil && !(summary.assistantPreview?.isEmpty ?? true)) {
+                    Rectangle()
+                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                        .frame(height: 1)
+
+                    DisclosureGroup(isExpanded: $showConversationTurns) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(summary.turnPreviews) { turn in
+                                let roleColor: Color = {
+                                    switch turn.role.lowercased() {
+                                    case "user": TorwaechterTheme.methodColor("GET", scheme: colorScheme)
+                                    case "assistant": TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+                                    case "system": TorwaechterTheme.categoryColor("telemetry", scheme: colorScheme)
+                                    default: TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+                                    }
+                                }()
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("#\(turn.id + 1)")
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                        Text(turn.role.uppercased())
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(roleColor)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(TorwaechterTheme.badgeFill(roleColor, scheme: colorScheme), in: Capsule())
+                                        ForEach(turn.toolCalls, id: \.self) { tool in
+                                            Text("⚡ \(tool)")
+                                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme))
+                                        }
+                                        if turn.hasToolResult {
+                                            Text("tool_result")
+                                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    if !turn.text.isEmpty {
+                                        Text(turn.text)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .textSelection(.enabled)
+                                            .lineLimit(5)
+                                    }
+                                }
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    TorwaechterTheme.consoleBackground(for: colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                                )
+                            }
+
+                            if let preview = summary.assistantPreview, !preview.isEmpty {
+                                let respColor = TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("RESPONSE")
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(respColor)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(TorwaechterTheme.badgeFill(respColor, scheme: colorScheme), in: Capsule())
+                                        Spacer()
+                                    }
+                                    Text(preview)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .lineLimit(6)
+                                }
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    TorwaechterTheme.consoleBackground(for: colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(respColor.opacity(0.35), lineWidth: 1)
+                                )
+                            }
+                        }
+                        .padding(.top, 6)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .font(.caption)
+                                .foregroundStyle(accentColor)
+                            Text("Conversation Turns & Tool Calls")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Text("\(summary.turnPreviews.count)\(summary.assistantPreview != nil ? " + resp" : "")")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
-
-            if let preview = summary.assistantPreview, !preview.isEmpty {
-                Text(preview)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-                    .lineLimit(8)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(tint: .accentColor, padding: 12)
     }
 }
 
 private struct TokenPill: View {
+    @Environment(\.colorScheme) private var colorScheme
     let label: String
     let count: Int
     let color: Color
@@ -647,23 +1253,31 @@ private struct TokenPill: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(label)
-                .font(.caption2.weight(.semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(color)
             Text("\(count)")
-                .font(.caption2.monospacedDigit())
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(color.opacity(0.12), in: Capsule())
+        .background(TorwaechterTheme.badgeFill(color, scheme: colorScheme), in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(color, scheme: colorScheme), lineWidth: 0.75)
+        )
     }
 }
 
 private struct FailureHighlightCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let row: Row
     let onViewFailureEvidence: () -> Void
 
     private var accent: Color {
-        row.visibilityTier == .tlsFailed ? .red : .orange
+        row.visibilityTier == .tlsFailed
+            ? TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+            : TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
     }
 
     private var title: String {
@@ -683,159 +1297,211 @@ private struct FailureHighlightCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: row.visibilityTier.systemImage)
-                .font(.subheadline.bold())
-                .foregroundStyle(accent)
+        ProCard(tint: accent, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(title, systemImage: row.visibilityTier.systemImage)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(accent)
 
-            Text(failureDetail)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
+                Text(failureDetail)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        TorwaechterTheme.consoleBackground(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(accent.opacity(0.30), lineWidth: 1)
+                    )
 
-            if let progress = row.tlsProgress, !progress.isEmpty {
-                Text("Progress: \(progress)")
-                    .font(.caption2.monospaced())
+                if let progress = row.tlsProgress, !progress.isEmpty {
+                    Text("Progress: \(progress)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("No decrypted HTTP payload was captured. Primary failure evidence is preserved verbatim without retries.")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+
+                Button("View Failure Evidence →", action: onViewFailureEvidence)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
-
-            Text("No decrypted HTTP payload was captured. Primary failure evidence is preserved verbatim without retries.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Button("View Failure Evidence →", action: onViewFailureEvidence)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(tint: accent, padding: 12)
     }
 }
 
 struct FingerprintingBaselineCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let summary: FingerprintingGridSummary
-    @State private var showAllBaselineKeys = false
+    @State private var showAllBaselineKeys: Bool
 
-    init(summary: FingerprintingGridSummary) {
+    init(summary: FingerprintingGridSummary, initiallyExpanded: Bool = true) {
         self.summary = summary
+        self._showAllBaselineKeys = State(initialValue: initiallyExpanded)
     }
 
-    private let columns = [GridItem(.adaptive(minimum: 52, maximum: 76), spacing: 5)]
+    private let columns = [GridItem(.adaptive(minimum: 48, maximum: 70), spacing: 4)]
 
     private var redactedCount: Int {
         summary.cells.filter { $0.state == .redacted }.count
     }
 
+    private var amberAccent: Color {
+        TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Label("78-Field Fingerprinting Baseline", systemImage: "square.grid.3x3.fill")
-                    .font(.subheadline.bold())
-                HelpPopoverButton(
-                    title: "78-Field Sift Fingerprinting Baseline",
-                    message: "Compares outbound query keys against a known 78-field device/browser fingerprinting schema (used by fraud & analytics SDKs like Sift). Green keys were sent and captured, purple lock keys were scrubbed as credentials, dashed gray keys were absent, and orange 'Unexpected' keys are extra parameters beyond the baseline."
-                )
-                Spacer()
-                Text("\(summary.matchedCount) / \(summary.totalBaseline) matched")
-                    .font(.caption.bold().monospacedDigit())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.18), in: Capsule())
-                    .foregroundStyle(.orange)
-            }
+        ProCard(tint: amberAccent, padding: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.grid.3x3.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(amberAccent)
+                    Text("78-FIELD SIFT BASELINE")
+                        .font(.system(size: 11, weight: .semibold))
+                        .tracking(0.5)
+                        .foregroundStyle(.secondary)
+                    HelpPopoverButton(
+                        title: "78-Field Sift Fingerprinting Baseline",
+                        message: "Compares outbound query keys against a known 78-field device/browser fingerprinting schema (used by fraud & analytics SDKs like Sift). Green keys were sent and captured, purple lock keys were scrubbed as credentials, dashed gray keys were absent, and amber 'Unexpected' keys are extra parameters beyond the baseline."
+                    )
+                    Spacer()
+                    Text("\(summary.matchedCount) / \(summary.totalBaseline)")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(amberAccent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(TorwaechterTheme.badgeFill(amberAccent, scheme: colorScheme), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(amberAccent, scheme: colorScheme), lineWidth: 0.75)
+                        )
+                }
 
-            FlowChipLayout(spacing: 10) {
-                Label("\(summary.matchedCount) present", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Label("\(redactedCount) redacted", systemImage: "lock.fill")
-                    .foregroundStyle(redactedCount > 0 ? Color.purple : Color.secondary)
-                Label("\(summary.missingFields.count) missing", systemImage: "minus.circle")
-                    .foregroundStyle(.secondary)
-                Label("\(summary.additionalFields.count) unexpected", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(summary.additionalFields.isEmpty ? Color.secondary : Color.orange)
-            }
-            .font(.caption)
+                FlowChipLayout(spacing: 10) {
+                    Label("\(summary.matchedCount) retained", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(TorwaechterTheme.methodColor("POST", scheme: colorScheme))
+                    Label("\(redactedCount) redacted", systemImage: "lock.fill")
+                        .foregroundStyle(redactedCount > 0 ? SyntaxPalette.forScheme(colorScheme).redactedFg : Color.secondary)
+                    Label("\(summary.missingFields.count) missing", systemImage: "minus.circle")
+                        .foregroundStyle(.secondary)
+                    Label("\(summary.additionalFields.count) unexpected", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(summary.additionalFields.isEmpty ? Color.secondary : amberAccent)
+                }
+                .font(.caption)
 
-            if !summary.additionalFields.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Newly Added / Unexpected Fields")
-                        .font(.caption.bold())
-                        .foregroundStyle(.orange)
-                    FlowChipLayout(spacing: 6) {
-                        ForEach(summary.additionalFields, id: \.self) { key in
-                            HStack(spacing: 4) {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.caption2)
-                                Text(key)
-                                    .font(.caption.bold().monospaced())
+                if !summary.additionalFields.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("UNEXPECTED / NEWLY ADDED FIELDS")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .tracking(0.45)
+                            .foregroundStyle(amberAccent)
+                        FlowChipLayout(spacing: 5) {
+                            ForEach(summary.additionalFields, id: \.self) { key in
+                                HStack(spacing: 4) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .font(.system(size: 9.5))
+                                    Text(key)
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(TorwaechterTheme.badgeFill(amberAccent, scheme: colorScheme), in: Capsule())
+                                .foregroundStyle(amberAccent)
+                                .overlay(
+                                    Capsule().strokeBorder(TorwaechterTheme.badgeStroke(amberAccent, scheme: colorScheme), lineWidth: 0.85)
+                                )
+                                .help("Key '\(key)' was sent in this request but is not part of the 78-field Sift baseline.")
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.orange.opacity(0.22), in: Capsule())
-                            .foregroundStyle(.orange)
-                            .overlay(Capsule().strokeBorder(Color.orange.opacity(0.6), lineWidth: 0.75))
-                            .help("Key '\(key)' was sent in this request but is not part of the 78-field Sift baseline.")
                         }
                     }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        amberAccent.opacity(colorScheme == .dark ? 0.10 : 0.06),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(amberAccent.opacity(colorScheme == .dark ? 0.30 : 0.22), lineWidth: 0.75)
+                    )
                 }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
 
-            DisclosureGroup("Inspect all \(summary.totalBaseline) Sift baseline keys", isExpanded: $showAllBaselineKeys) {
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 5) {
-                    ForEach(summary.cells) { cell in
-                        BaselineFieldChip(cell: cell)
+                DisclosureGroup("Baseline field matrix (\(summary.totalBaseline) keys)", isExpanded: $showAllBaselineKeys) {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+                        ForEach(summary.cells) { cell in
+                            BaselineFieldChip(cell: cell)
+                        }
                     }
+                    .padding(.top, 6)
                 }
-                .padding(.top, 6)
+                .font(.caption.weight(.medium))
             }
-            .font(.caption.weight(.medium))
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(tint: .orange, padding: 12)
     }
 }
 
 private struct BaselineFieldChip: View {
+    @Environment(\.colorScheme) private var colorScheme
     let cell: BaselineGridItem
+
+    private var retainedAccent: Color {
+        TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+    }
+
+    private var palette: SyntaxPalette {
+        SyntaxPalette.forScheme(colorScheme)
+    }
 
     private var bg: Color {
         switch cell.state {
-        case .retained: .green.opacity(0.16)
-        case .redacted: .purple.opacity(0.18)
-        case .missing: .secondary.opacity(0.08)
+        case .retained: TorwaechterTheme.badgeFill(retainedAccent, scheme: colorScheme)
+        case .redacted: palette.redactedBg
+        case .missing: TorwaechterTheme.subtleTint(for: colorScheme)
         }
     }
 
     private var fg: Color {
         switch cell.state {
-        case .retained: .primary
-        case .redacted: .purple
+        case .retained: retainedAccent
+        case .redacted: palette.redactedFg
         case .missing: .secondary
         }
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
         HStack(spacing: 2) {
             if cell.state == .redacted {
-                Image(systemName: "lock.fill").font(.system(size: 8))
+                Image(systemName: "lock.fill").font(.system(size: 7.5))
             }
             Text(cell.key)
-                .font(.caption2.monospaced())
+                .font(.system(size: 10, weight: cell.state == .missing ? .regular : .semibold, design: .monospaced))
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 4)
-        .background(bg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .padding(.vertical, 3.5)
+        .padding(.horizontal, 3)
+        .background(bg, in: shape)
         .foregroundStyle(fg)
         .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(
-                    cell.state == .missing ? Color.secondary.opacity(0.25) : Color.clear,
-                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 2])
-                )
+            shape.strokeBorder(
+                cell.state == .missing
+                    ? TorwaechterTheme.hairline(for: colorScheme)
+                    : (cell.state == .retained
+                        ? TorwaechterTheme.badgeStroke(retainedAccent, scheme: colorScheme)
+                        : palette.redactedFg.opacity(0.32)),
+                style: cell.state == .missing
+                    ? StrokeStyle(lineWidth: 0.75, dash: [3, 2])
+                    : StrokeStyle(lineWidth: 0.75)
+            )
         )
         .help(helpText)
     }
@@ -850,62 +1516,649 @@ private struct BaselineFieldChip: View {
 }
 
 private struct FieldGroupCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let status: FieldCaptureStatus
     let fields: [ExtractedField]
 
+    private var statusAccent: Color {
+        switch status {
+        case .retained: TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+        case .redacted: SyntaxPalette.forScheme(colorScheme).redactedFg
+        case .withheld: SyntaxPalette.forScheme(colorScheme).withheldFg
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: status.systemImage)
-                    .foregroundStyle(status.color)
-                Text(status.rawValue)
-                    .font(.subheadline.bold())
-                Spacer()
-                Text("\(fields.count)")
-                    .font(.caption.bold().monospacedDigit())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(status.color.opacity(0.15), in: Capsule())
-                    .foregroundStyle(status.color)
-            }
+        let palette = SyntaxPalette.forScheme(colorScheme)
+        ProCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                ProSectionHeader(
+                    title: status.rawValue,
+                    systemImage: status.systemImage,
+                    count: fields.count,
+                    tint: statusAccent
+                )
 
-            Divider()
+                Rectangle()
+                    .fill(TorwaechterTheme.hairline(for: colorScheme))
+                    .frame(height: 1)
 
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(fields) { field in
-                    HStack(alignment: .top, spacing: 8) {
-                        Text(field.origin.rawValue.uppercased())
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
-                            .foregroundStyle(.secondary)
-                            .help(field.origin == .query ? "Sent in the URL query string." : "Sent inside the request JSON body.")
-                        Text(field.keyPath)
-                            .font(.caption.bold().monospaced())
-                            .textSelection(.enabled)
-                        Spacer(minLength: 8)
-                        Text(field.value)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(status == .retained ? Color.primary : status.color)
-                            .multilineTextAlignment(.trailing)
-                            .lineLimit(3)
-                            .textSelection(.enabled)
-                    }
-                    if field.id != fields.last?.id {
-                        Divider().opacity(0.4)
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(fields) { field in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(field.origin.rawValue.uppercased())
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    TorwaechterTheme.subtleTint(for: colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                        .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 0.5)
+                                )
+                                .foregroundStyle(.secondary)
+                                .help(originHelp(for: field.origin))
+
+                            Text(field.keyPath)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.key)
+                                .textSelection(.enabled)
+
+                            Spacer(minLength: 8)
+
+                            if let sentinelPill = ProSentinelPill(sentinel: field.value) {
+                                sentinelPill
+                            } else {
+                                Text(field.value)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.trailing)
+                                    .lineLimit(3)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        if field.id != fields.last?.id {
+                            Rectangle()
+                                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                                .frame(height: 1)
+                                .opacity(0.45)
+                        }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(padding: 12)
+    }
+
+    private func originHelp(for origin: FieldOrigin) -> String {
+        switch origin {
+        case .query: "Sent in the URL query string."
+        case .body: "Sent inside the request JSON body."
+        case .response: "Returned inside the response JSON body."
+        }
     }
 }
 
-// MARK: - Tab 2: Connection & Trust
+// MARK: - Tab 2: Headers & Query
+
+private struct HeadersTabView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let row: Row
+    @Binding var searchText: String
+    @State private var copiedAll = false
+    @State private var resetAllTask: Task<Void, Never>?
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matches(_ pair: KeyValuePair) -> Bool {
+        guard !trimmedQuery.isEmpty else { return true }
+        return pair.key.localizedCaseInsensitiveContains(trimmedQuery)
+            || pair.value.localizedCaseInsensitiveContains(trimmedQuery)
+    }
+
+    private var filteredRequestHeaders: [KeyValuePair] {
+        row.requestHeaders.filter(matches)
+    }
+
+    private var filteredResponseHeaders: [KeyValuePair] {
+        row.responseHeaders.filter(matches)
+    }
+
+    private var filteredQuery: [KeyValuePair] {
+        row.query.filter(matches)
+    }
+
+    private var totalMatches: Int {
+        filteredRequestHeaders.count + filteredResponseHeaders.count + filteredQuery.count
+    }
+
+    private var totalAvailable: Int {
+        row.requestHeaders.count + row.responseHeaders.count + row.query.count
+    }
+
+    private func formattedAllHeaders() -> String {
+        var sections: [String] = []
+        if !filteredRequestHeaders.isEmpty {
+            let lines = filteredRequestHeaders.map { "\($0.key): \($0.value)" }.joined(separator: "\n")
+            sections.append("# Request Headers\n" + lines)
+        }
+        if !filteredResponseHeaders.isEmpty {
+            let lines = filteredResponseHeaders.map { "\($0.key): \($0.value)" }.joined(separator: "\n")
+            sections.append("# Response Headers\n" + lines)
+        }
+        if !filteredQuery.isEmpty {
+            let lines = filteredQuery.map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
+            sections.append("# Query Parameters\n" + lines)
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Inline Search & Copy All Bar
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    TextField("Filter headers & query…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    if !trimmedQuery.isEmpty {
+                        Text("\(totalMatches) match\(totalMatches == 1 ? "" : "es")")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear header filter")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    TorwaechterTheme.cardBackground(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                )
+
+                Button {
+                    ScopedLauncher.copyToPasteboard(formattedAllHeaders())
+                    copiedAll = true
+                    resetAllTask?.cancel()
+                    resetAllTask = Task {
+                        try? await Task.sleep(for: .seconds(1.8))
+                        if !Task.isCancelled { copiedAll = false }
+                    }
+                } label: {
+                    Label(copiedAll ? "Copied" : "Copy All", systemImage: copiedAll ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(totalMatches == 0)
+                .help("Copy all visible headers and query parameters to the clipboard.")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(TorwaechterTheme.elevatedBackground(for: colorScheme))
+
+            Rectangle()
+                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                .frame(height: 1)
+
+            if totalAvailable == 0 {
+                ContentUnavailableView(
+                    "No headers captured",
+                    systemImage: "list.bullet.rectangle",
+                    description: Text(
+                        row.visibilityTier == .opaqueTunnel
+                            ? "Encrypted CONNECT tunnels do not expose HTTP headers."
+                            : "No request headers, response headers, or query parameters were recorded for this exchange."
+                    )
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if totalMatches == 0 {
+                ContentUnavailableView {
+                    Label("No matching headers", systemImage: "magnifyingglass")
+                } description: {
+                    Text("No headers or query parameters match \"\(trimmedQuery)\".")
+                } actions: {
+                    Button("Clear Search") { searchText = "" }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !filteredRequestHeaders.isEmpty {
+                            HeaderTableCard(
+                                title: "Request Headers",
+                                systemImage: "arrow.up.right",
+                                tint: TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme),
+                                pairs: filteredRequestHeaders,
+                                searchQuery: trimmedQuery
+                            )
+                        }
+                        if !filteredResponseHeaders.isEmpty {
+                            HeaderTableCard(
+                                title: "Response Headers",
+                                systemImage: "arrow.down.left",
+                                tint: TorwaechterTheme.categoryColor("api", scheme: colorScheme),
+                                pairs: filteredResponseHeaders,
+                                searchQuery: trimmedQuery
+                            )
+                        }
+                        if !filteredQuery.isEmpty {
+                            HeaderTableCard(
+                                title: "Query Parameters",
+                                systemImage: "questionmark.circle",
+                                tint: TorwaechterTheme.categoryColor("configuration", scheme: colorScheme),
+                                pairs: filteredQuery,
+                                searchQuery: trimmedQuery
+                            )
+                        }
+                    }
+                    .padding(12)
+                }
+            }
+        }
+        .onDisappear {
+            resetAllTask?.cancel()
+        }
+    }
+}
+
+private struct HeaderTableCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    let systemImage: String
+    let tint: Color
+    let pairs: [KeyValuePair]
+    let searchQuery: String
+
+    var body: some View {
+        ProCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                ProSectionHeader(
+                    title: title,
+                    systemImage: systemImage,
+                    count: pairs.count,
+                    tint: tint
+                )
+
+                Rectangle()
+                    .fill(TorwaechterTheme.hairline(for: colorScheme))
+                    .frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(pairs) { pair in
+                        HeaderPairRow(pair: pair, searchQuery: searchQuery)
+                        if pair.id != pairs.last?.id {
+                            Rectangle()
+                                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                                .frame(height: 1)
+                                .opacity(0.45)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct HeaderPairRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let pair: KeyValuePair
+    let searchQuery: String
+    @State private var copied = false
+    @State private var isHovered = false
+    @State private var resetTask: Task<Void, Never>?
+
+    private func highlightedText(_ raw: String, baseColor: Color, bold: Bool = false) -> AttributedString {
+        let palette = SyntaxPalette.forScheme(colorScheme)
+        var attr = AttributedString(raw)
+        attr.foregroundColor = baseColor
+        if bold {
+            attr.font = .system(size: 11, weight: .semibold, design: .monospaced)
+        } else {
+            attr.font = .system(size: 11, design: .monospaced)
+        }
+        if !searchQuery.isEmpty {
+            ANSIRenderer.applySearchHighlight(to: &attr, query: searchQuery, background: palette.searchMatchBg)
+        }
+        return attr
+    }
+
+    var body: some View {
+        let palette = SyntaxPalette.forScheme(colorScheme)
+        HStack(alignment: .top, spacing: 8) {
+            Text(highlightedText(pair.key, baseColor: palette.key, bold: true))
+                .textSelection(.enabled)
+                .frame(minWidth: 92, alignment: .leading)
+
+            Spacer(minLength: 6)
+
+            if let sentinelPill = ProSentinelPill(sentinel: pair.value) {
+                sentinelPill
+            } else {
+                Text(highlightedText(pair.value, baseColor: palette.consoleDefaultFg))
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+            }
+
+            Button {
+                ScopedLauncher.copyToPasteboard(pair.value)
+                copied = true
+                resetTask?.cancel()
+                resetTask = Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !Task.isCancelled { copied = false }
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(
+                        copied
+                            ? TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+                            : Color.secondary
+                    )
+                    .frame(width: 20, height: 18)
+            }
+            .buttonStyle(.plain)
+            .opacity(isHovered || copied ? 1.0 : 0.45)
+            .help("Copy value for \(pair.key)")
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 4)
+        .background(
+            isHovered ? TorwaechterTheme.subtleTint(for: colorScheme) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .onHover { isHovered = $0 }
+        .onDisappear { resetTask?.cancel() }
+    }
+}
+
+// MARK: - Tab 3: JSON & Payload (Syntax-Highlighted)
+
+private struct PayloadJSONTabView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let row: Row
+    @Binding var selectedSource: PayloadSource?
+    @Binding var searchText: String
+    @Binding var copied: Bool
+    @State private var resetTask: Task<Void, Never>?
+
+    private var activeSource: PayloadSource {
+        selectedSource ?? PayloadSource.defaultSource(for: row)
+    }
+
+    private var activeJSONText: String? {
+        switch activeSource {
+        case .request:
+            return row.requestBody.map { DetailFieldExtractor.prettyPrintedJSON($0) }
+        case .response:
+            return row.responseBody.map { DetailFieldExtractor.prettyPrintedJSON($0) }
+        case .fullRecord:
+            return DetailFieldExtractor.prettyPrintedJSONString(row.details)
+        }
+    }
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func sizeBadge(for source: PayloadSource) -> String {
+        switch source {
+        case .request:
+            return row.requestBody != nil ? ByteFormatter.format(row.requestBytes) : "—"
+        case .response:
+            return row.responseBody != nil ? ByteFormatter.format(row.responseBytes) : "—"
+        case .fullRecord:
+            return ByteFormatter.format(row.details.utf8.count)
+        }
+    }
+
+    var body: some View {
+        let jsonText = activeJSONText ?? ""
+        let highlightedLines = JSONSyntaxHighlighter.highlightLines(
+            jsonText,
+            scheme: colorScheme,
+            searchQuery: trimmedSearch
+        )
+        let matchCount = ANSIRenderer.matchCount(in: jsonText, query: trimmedSearch)
+        let palette = SyntaxPalette.forScheme(colorScheme)
+
+        VStack(spacing: 0) {
+            // Segmented Payload Source + Search + Copy Toolbar
+            VStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    ForEach(PayloadSource.allCases) { source in
+                        let isSelected = (activeSource == source)
+                        let hasContent: Bool = {
+                            switch source {
+                            case .request: row.requestBody != nil
+                            case .response: row.responseBody != nil
+                            case .fullRecord: !row.details.isEmpty
+                            }
+                        }()
+                        Button {
+                            selectedSource = source
+                            copied = false
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(source.rawValue)
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                Text(sizeBadge(for: source))
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4.5)
+                            .padding(.horizontal, 6)
+                            .foregroundStyle(hasContent ? (isSelected ? .primary : .secondary) : .tertiary)
+                            .background(
+                                isSelected ? TorwaechterTheme.cardBackground(for: colorScheme) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? TorwaechterTheme.hairline(for: colorScheme) : Color.clear,
+                                        lineWidth: 1
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(
+                    TorwaechterTheme.subtleTint(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                )
+
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        TextField("Search JSON…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5, design: .monospaced))
+                        if !trimmedSearch.isEmpty {
+                            Text("\(matchCount) match\(matchCount == 1 ? "" : "es")")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(matchCount > 0 ? Color.accentColor : Color.secondary)
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Clear JSON search")
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        TorwaechterTheme.cardBackground(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                    )
+
+                    Button {
+                        ScopedLauncher.copyToPasteboard(jsonText)
+                        copied = true
+                        resetTask?.cancel()
+                        resetTask = Task {
+                            try? await Task.sleep(for: .seconds(1.8))
+                            if !Task.isCancelled { copied = false }
+                        }
+                    } label: {
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(jsonText.isEmpty)
+                    .help("Copy the active JSON payload to the clipboard.")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(TorwaechterTheme.elevatedBackground(for: colorScheme))
+
+            Rectangle()
+                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                .frame(height: 1)
+
+            if highlightedLines.isEmpty {
+                ContentUnavailableView(
+                    "No \(activeSource.rawValue.lowercased()) body captured",
+                    systemImage: "curlybraces",
+                    description: Text(emptyBodyExplanation)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let gutterWidth = CGFloat(max(30, String(highlightedLines.count).count * 8 + 14))
+                VStack(spacing: 0) {
+                    // Subtle status bar showing line count & state
+                    HStack(spacing: 8) {
+                        Label("\(highlightedLines.count) lines", systemImage: "text.alignleft")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if activeSource == .request && !row.requestState.isEmpty {
+                            Text("state: \(row.requestState)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        } else if activeSource == .response && !row.responseState.isEmpty {
+                            Text("state: \(row.responseState)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(TorwaechterTheme.elevatedBackground(for: colorScheme))
+
+                    Rectangle()
+                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                        .frame(height: 1)
+
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(highlightedLines) { line in
+                                HStack(alignment: .top, spacing: 0) {
+                                    Text("\(line.number)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.lineNumber)
+                                        .frame(width: gutterWidth, alignment: .trailing)
+                                        .padding(.trailing, 8)
+
+                                    Rectangle()
+                                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                                        .frame(width: 1)
+                                        .padding(.trailing, 10)
+
+                                    Text(line.attributed)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .padding(.horizontal, 6)
+                            }
+                        }
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .background(TorwaechterTheme.consoleBackground(for: colorScheme))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                )
+                .padding(12)
+            }
+        }
+        .onDisappear {
+            resetTask?.cancel()
+        }
+    }
+
+    private var emptyBodyExplanation: String {
+        switch activeSource {
+        case .request:
+            return row.requestState.isEmpty
+                ? "This exchange did not capture a structured JSON request body. Switch to Full Record to inspect the complete exchange JSON."
+                : "Request body state is '\(row.requestState)' (\(ByteFormatter.format(row.requestBytes))). Switch to Full Record for metadata."
+        case .response:
+            return row.responseState.isEmpty
+                ? "This exchange did not capture a structured JSON or SSE response body. Switch to Full Record to inspect the complete exchange JSON."
+                : "Response body state is '\(row.responseState)' (\(ByteFormatter.format(row.responseBytes))). Switch to Full Record for metadata."
+        case .fullRecord:
+            return "No serialized record JSON is available."
+        }
+    }
+}
+
+// MARK: - Tab 4: Connection & Trust
 
 private struct ConnectionTrustTabView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let row: Row
 
     private var sentRatio: Double {
@@ -914,10 +2167,47 @@ private struct ConnectionTrustTabView: View {
         return Double(row.requestBytes) / Double(total)
     }
 
+    private var sentPercent: Int {
+        let total = row.requestBytes + row.responseBytes
+        guard total > 0 else { return 0 }
+        return Int((sentRatio * 100).rounded())
+    }
+
     var body: some View {
+        let outboundColor = TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+        let inboundColor = TorwaechterTheme.categoryColor("api", scheme: colorScheme)
+
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                // Attribution Card
+            VStack(alignment: .leading, spacing: 12) {
+                // Verbatim Primary Failure Evidence Banner (top priority when present!)
+                if row.tlsFailure != nil || row.tunnelFailure != nil {
+                    let failureTint = row.visibilityTier == .tlsFailed
+                        ? TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+                        : outboundColor
+                    InspectorSectionCard(
+                        title: "Primary Failure Evidence",
+                        systemImage: "exclamationmark.triangle.fill",
+                        tint: failureTint,
+                        helpTitle: "Primary Failure Evidence",
+                        helpMessage: "Torwächter never retries failed encrypted calls or suppresses transport errors. TLS failure records why a handshake failed (e.g., certificate pinning or unknown CA). Client EOF / Origin EOF shows which side closed the TCP connection cleanly before a reset or error occurred."
+                    ) {
+                        if let tls = row.tlsFailure {
+                            LabeledRow("TLS failure", value: tls, monospaced: true)
+                        }
+                        if let progress = row.tlsProgress {
+                            LabeledRow("TLS progress", value: progress, monospaced: true)
+                        }
+                        if let tf = row.tunnelFailure {
+                            LabeledRow("Tunnel failure", value: tf.summary, monospaced: true)
+                            LabeledRow("Client EOF", value: tf.clientEof ? "yes" : "no", monospaced: true)
+                                .help("Whether the local app (Client) sent a clean TCP end-of-file before the error.")
+                            LabeledRow("Origin EOF", value: tf.originEof ? "yes" : "no", monospaced: true)
+                                .help("Whether the remote server (Origin) sent a clean TCP end-of-file before the error.")
+                        }
+                    }
+                }
+
+                // Local Client Attribution Card
                 InspectorSectionCard(title: "Local Client Attribution", systemImage: "app.connected.to.app.below.fill") {
                     if let client = row.client {
                         LabeledRow("Application", value: client.app)
@@ -930,78 +2220,60 @@ private struct ConnectionTrustTabView: View {
                     }
                 }
 
-                // Visibility & Trust Card
+                // Protocol, HTTP Status, Latency & Visibility Tier Card
                 InspectorSectionCard(
-                    title: "Visibility & Trust Tier",
+                    title: "Visibility & Transport Summary",
                     systemImage: row.visibilityTier.systemImage,
                     helpTitle: "Visibility Tiers & Coverage",
                     helpMessage: "Inspected: decrypted via explicit session trust. Opaque Tunnel: encrypted CONNECT relay (host & bytes only). TLS Failed: handshake failed before HTTP—original TLS error preserved. Tunnel Error: socket reset or dropped mid-relay.",
                     helpTip: "The raw coverage code on the right is the exact recorder state."
                 ) {
-                    HStack {
+                    HStack(spacing: 6) {
                         VisibilityTierBadge(tier: row.visibilityTier)
+                        ProStatusBadge(status: row.status, tier: row.visibilityTier)
+                        ProLatencyBadge(ms: row.duration)
                         Spacer()
                         Text(row.coverage.isEmpty ? "unknown" : row.coverage)
-                            .font(.caption.monospaced())
+                            .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .help("Exact recorder coverage state for this exchange.")
                     }
+
                     Text(row.visibilityTier.explanation)
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    Divider()
+                    Rectangle()
+                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                        .frame(height: 1)
+
                     LabeledRow("Protocol", value: row.protocolName.isEmpty ? "—" : row.protocolName, monospaced: true)
-                    LabeledRow("Status", value: row.status == 0 ? "—" : String(row.status), monospaced: true)
-                    LabeledRow("Duration", value: "\(row.duration) ms", monospaced: true)
+                    LabeledRow("Scheme", value: row.scheme.isEmpty ? "—" : row.scheme, monospaced: true)
                     LabeledRow("Session", value: row.session, monospaced: true)
                     if row.time > 0 {
                         LabeledRow("Observed", value: row.timestampDate.formatted(date: .abbreviated, time: .standard))
                     }
                 }
 
-                // TLS / Tunnel Failure Card
-                if row.tlsFailure != nil || row.tunnelFailure != nil {
-                    InspectorSectionCard(
-                        title: "Primary Failure Evidence",
-                        systemImage: "exclamationmark.triangle.fill",
-                        tint: row.visibilityTier == .tlsFailed ? .red : .orange,
-                        helpTitle: "Primary Failure Evidence",
-                        helpMessage: "Torwächter never retries failed encrypted calls or hides transport errors. TLS failure records why a handshake failed (e.g., certificate pinning or unknown CA). Client EOF / Origin EOF shows which side closed the TCP connection cleanly before a reset or error occurred."
-                    ) {
-                        if let tls = row.tlsFailure {
-                            LabeledRow("TLS failure", value: tls, monospaced: true)
-                        }
-                        if let progress = row.tlsProgress {
-                            LabeledRow("TLS progress", value: progress, monospaced: true)
-                        }
-                        if let tf = row.tunnelFailure {
-                            LabeledRow("Tunnel failure", value: tf.summary, monospaced: true)
-                            LabeledRow("Client EOF", value: tf.clientEof ? "yes" : "no", monospaced: true)
-                                .help("Whether the local app (Client) or remote server (Origin) sent a clean TCP end-of-file before the error.")
-                            LabeledRow("Origin EOF", value: tf.originEof ? "yes" : "no", monospaced: true)
-                                .help("Whether the local app (Client) or remote server (Origin) sent a clean TCP end-of-file before the error.")
-                        }
-                    }
-                }
-
-                // Directional Byte Breakdown Card
+                // Directional Byte Comparison Card
                 InspectorSectionCard(title: "Directional Byte Breakdown", systemImage: "arrow.up.arrow.down") {
                     HStack {
-                        Label("↑ Sent \(ByteFormatter.format(row.requestBytes))", systemImage: "arrow.up.right")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.orange)
+                        Label("↑ Outbound \(ByteFormatter.format(row.requestBytes))", systemImage: "arrow.up.right")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(outboundColor)
                         Spacer()
-                        Label("↓ Received \(ByteFormatter.format(row.responseBytes))", systemImage: "arrow.down.left")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.blue)
+                        Label("↓ Inbound \(ByteFormatter.format(row.responseBytes))", systemImage: "arrow.down.left")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(inboundColor)
                     }
 
                     GeometryReader { geo in
                         let width = max(geo.size.width, 1)
                         if row.totalBytes == 0 {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(.quaternary)
+                                .fill(TorwaechterTheme.subtleTint(for: colorScheme))
                         } else if row.requestBytes > 0 && row.responseBytes > 0 {
                             let spacing: CGFloat = 2
                             let available = max(width - spacing, 1)
@@ -1010,21 +2282,35 @@ private struct ConnectionTrustTabView: View {
                             let recvWidth = max(minSeg, available - sentWidth)
                             HStack(spacing: spacing) {
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.orange)
+                                    .fill(outboundColor)
                                     .frame(width: sentWidth)
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.blue)
+                                    .fill(inboundColor)
                                     .frame(width: recvWidth)
                             }
                         } else if row.requestBytes > 0 {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.orange)
+                                .fill(outboundColor)
                         } else {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.blue)
+                                .fill(inboundColor)
                         }
                     }
                     .frame(height: 10)
+
+                    HStack {
+                        Text("\(sentPercent)% outbound · \(row.totalBytes > 0 ? 100 - sentPercent : 0)% inbound")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("Total \(ByteFormatter.format(row.totalBytes))")
+                            .font(.caption2.bold().monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Rectangle()
+                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                        .frame(height: 1)
 
                     HStack {
                         Text("Request state: \(row.requestState.isEmpty ? "—" : row.requestState)")
@@ -1033,85 +2319,11 @@ private struct ConnectionTrustTabView: View {
                         Text("Response state: \(row.responseState.isEmpty ? "—" : row.responseState)")
                             .help("How the HTTP body was handled by your capture profile (e.g. captured, withheld, omitted, empty).")
                     }
-                    .font(.caption2)
+                    .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                 }
-
-                // Headers Summary
-                if !row.requestHeaders.isEmpty || !row.responseHeaders.isEmpty {
-                    InspectorSectionCard(title: "Headers", systemImage: "list.bullet") {
-                        if !row.requestHeaders.isEmpty {
-                            Text("Request Headers")
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                            ForEach(row.requestHeaders) { h in
-                                LabeledRow(h.key, value: h.value, monospaced: true)
-                            }
-                        }
-                        if !row.responseHeaders.isEmpty {
-                            if !row.requestHeaders.isEmpty { Divider() }
-                            Text("Response Headers")
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                            ForEach(row.responseHeaders) { h in
-                                LabeledRow(h.key, value: h.value, monospaced: true)
-                            }
-                        }
-                    }
-                }
             }
-            .padding(14)
-        }
-    }
-}
-
-// MARK: - Tab 3: Raw JSON
-
-private struct RawJSONTabView: View {
-    let details: String
-    @Binding var copied: Bool
-    @State private var resetTask: Task<Void, Never>?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                HStack {
-                    Label("Pretty-printed exchange JSON", systemImage: "curlybraces")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(copied ? "Copied" : "Copy JSON", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        ScopedLauncher.copyToPasteboard(details)
-                        copied = true
-                        resetTask?.cancel()
-                        resetTask = Task {
-                            try? await Task.sleep(for: .seconds(2))
-                            if !Task.isCancelled { copied = false }
-                        }
-                    }
-                    .controlSize(.small)
-                    .help("Copy the full pretty-printed exchange record to the clipboard.")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-                Divider()
-
-                ScrollView([.vertical, .horizontal]) {
-                    Text(details)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .torwaechterCard(padding: 0)
-            .padding(14)
-        }
-        .onDisappear {
-            resetTask?.cancel()
+            .padding(12)
         }
     }
 }
@@ -1119,35 +2331,55 @@ private struct RawJSONTabView: View {
 // MARK: - Reusable Shared Badges & Layout Helpers
 
 struct VisibilityTierBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let tier: VisibilityTier
+
+    private var accent: Color {
+        switch tier {
+        case .inspected: TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+        case .opaqueTunnel: TorwaechterTheme.methodColor("GET", scheme: colorScheme)
+        case .tlsFailed: TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+        case .tunnelError: TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+        }
+    }
 
     var body: some View {
         Label(tier.title, systemImage: tier.systemImage)
-            .font(.caption2.bold())
+            .font(.system(size: 10, weight: .bold))
             .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(tier.color.opacity(0.16), in: Capsule())
-            .foregroundStyle(tier.color)
+            .padding(.vertical, 2.5)
+            .background(TorwaechterTheme.badgeFill(accent, scheme: colorScheme), in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 0.75)
+            )
+            .foregroundStyle(accent)
+            .fixedSize()
             .help(tier.explanation)
     }
 }
 
 struct CategoryBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let category: String
 
     var body: some View {
-        let color = TrafficCategory.color(for: category)
+        let color = TorwaechterTheme.categoryColor(category, scheme: colorScheme)
         Label(TrafficCategory.title(for: category), systemImage: TrafficCategory.icon(for: category))
-            .font(.caption2.bold())
+            .font(.system(size: 10, weight: .bold))
             .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.16), in: Capsule())
+            .padding(.vertical, 2.5)
+            .background(TorwaechterTheme.badgeFill(color, scheme: colorScheme), in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(TorwaechterTheme.badgeStroke(color, scheme: colorScheme), lineWidth: 0.75)
+            )
             .foregroundStyle(color)
+            .fixedSize()
             .help(TrafficCategory.explanation(for: category))
     }
 }
 
 private struct InspectorSectionCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let systemImage: String
     var tint: Color? = nil
@@ -1157,19 +2389,21 @@ private struct InspectorSectionCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Label(title, systemImage: systemImage)
-                    .font(.subheadline.bold())
-                if let helpTitle, let helpMessage {
-                    HelpPopoverButton(title: helpTitle, message: helpMessage, tip: helpTip)
+        ProCard(tint: tint, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    ProSectionHeader(title: title, systemImage: systemImage, tint: tint)
+                    if let helpTitle, let helpMessage {
+                        HelpPopoverButton(title: helpTitle, message: helpMessage, tip: helpTip)
+                    }
                 }
-                Spacer()
+                Rectangle()
+                    .fill(TorwaechterTheme.hairline(for: colorScheme))
+                    .frame(height: 1)
+                content()
             }
-            content()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(tint: tint, padding: 12)
     }
 }
 
@@ -1189,12 +2423,16 @@ private struct LabeledRow: View {
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .font(monospaced ? .caption.monospaced() : .caption)
-                .foregroundStyle(value == "[redacted]" ? .purple : .primary)
-                .textSelection(.enabled)
-                .multilineTextAlignment(.trailing)
+            Spacer(minLength: 8)
+            if let sentinelPill = ProSentinelPill(sentinel: value) {
+                sentinelPill
+            } else {
+                Text(value)
+                    .font(monospaced ? .system(size: 11, design: .monospaced) : .caption)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .multilineTextAlignment(.trailing)
+            }
         }
     }
 }

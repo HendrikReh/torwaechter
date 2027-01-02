@@ -284,6 +284,7 @@ struct ExchangeDiff: Sendable, Equatable {
 
 struct CompareView: View {
     @ObservedObject var model: Recorder
+    @Environment(\.colorScheme) private var colorScheme
     var onStartRecording: (() -> Void)? = nil
 
     @State private var mode: CompareMode = .sessions
@@ -387,7 +388,7 @@ struct CompareView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 6)
-            .background(.bar)
+            .background(TorwaechterTheme.elevatedBackground(for: colorScheme))
 
             if mode == .turnDiff {
                 turnDiffBody
@@ -395,6 +396,7 @@ struct CompareView: View {
                 sessionCompareBody
             }
         }
+        .background(TorwaechterTheme.canvasBackground(for: colorScheme))
         .onAppear {
             if !hasPreloadedData {
                 syncDefaultSessions()
@@ -444,7 +446,13 @@ struct CompareView: View {
     }
 
     private var turnDiffBody: some View {
-        VStack(spacing: 0) {
+        let outboundAccent = TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+        let inboundAccent = TorwaechterTheme.categoryColor("api", scheme: colorScheme)
+        let addedAccent = TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+        let removedAccent = TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+        let telemetryAccent = TorwaechterTheme.categoryColor("telemetry", scheme: colorScheme)
+
+        return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     Picker("Older turn", selection: $olderRowID) {
@@ -482,85 +490,134 @@ struct CompareView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(.bar)
+            .background(TorwaechterTheme.elevatedBackground(for: colorScheme))
 
-            Divider()
+            Rectangle()
+                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                .frame(height: 1)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let diff = selectedTurnDiff {
+                        // Exchange Comparison Strip with Pro Badges
+                        ProCard(padding: 10) {
+                            HStack(spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Text("OLDER")
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    ProMethodPill(method: diff.older.method)
+                                    Text(diff.older.host + diff.older.path)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    ProStatusBadge(status: diff.older.status, tier: diff.older.visibilityTier)
+                                    ProLatencyBadge(ms: diff.older.duration)
+                                }
+                                Image(systemName: "arrow.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text("NEWER")
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(inboundAccent)
+                                    ProMethodPill(method: diff.newer.method)
+                                    Text(diff.newer.host + diff.newer.path)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    ProStatusBadge(status: diff.newer.status, tier: diff.newer.visibilityTier)
+                                    ProLatencyBadge(ms: diff.newer.duration)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                             DeltaMetricCard(
                                 title: "Request Size Δ",
                                 systemImage: "arrow.up.right",
                                 value: ByteFormatter.signedDelta(diff.requestBytesDelta),
                                 subtitle: "\(ByteFormatter.format(diff.older.requestBytes)) → \(ByteFormatter.format(diff.newer.requestBytes))",
-                                tint: diff.requestBytesDelta > 0 ? .orange : .green
+                                tint: diff.requestBytesDelta > 0 ? outboundAccent : addedAccent
                             )
                             DeltaMetricCard(
                                 title: "Response Size Δ",
                                 systemImage: "arrow.down.left",
                                 value: ByteFormatter.signedDelta(diff.responseBytesDelta),
                                 subtitle: "\(ByteFormatter.format(diff.older.responseBytes)) → \(ByteFormatter.format(diff.newer.responseBytes))",
-                                tint: .blue
+                                tint: inboundAccent
                             )
                             DeltaMetricCard(
                                 title: "Latency Δ",
                                 systemImage: "clock",
                                 value: "\(diff.durationDeltaMs >= 0 ? "+" : "")\(diff.durationDeltaMs) ms",
                                 subtitle: "\(diff.older.duration) ms → \(diff.newer.duration) ms",
-                                tint: .secondary
+                                tint: TorwaechterTheme.latencyColor(ms: diff.newer.duration, scheme: colorScheme)
                             )
                             DeltaMetricCard(
                                 title: "Field Changes",
                                 systemImage: "doc.badge.gearshape",
                                 value: "\(diff.totalFieldChanges)",
                                 subtitle: diff.llmMessageGrowth.map { "\($0 >= 0 ? "+" : "")\($0) messages" } ?? "Headers, query & JSON",
-                                tint: .purple
+                                tint: telemetryAccent
                             )
                         }
 
                         if diff.llmMessageGrowth != nil || !diff.addedTools.isEmpty || !diff.removedTools.isEmpty || diff.systemPromptChanged == true {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Label("LLM Conversation & Tool Loop Delta", systemImage: "sparkles")
-                                    .font(.subheadline.bold())
-                                if let growth = diff.llmMessageGrowth {
-                                    Text("Messages delta: \(growth >= 0 ? "+" : "")\(growth) · System prompt: \(diff.systemPromptChanged == true ? "Changed" : "Unchanged")")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if !diff.addedTools.isEmpty {
-                                    Text("Added tools: \(diff.addedTools.joined(separator: ", "))")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.green)
-                                }
-                                if !diff.removedTools.isEmpty {
-                                    Text("Removed tools: \(diff.removedTools.joined(separator: ", "))")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.red)
-                                }
-                                ForEach(diff.newLLMMessages) { msg in
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("#\(msg.id) · \(msg.role)")
-                                            .font(.caption2.bold().monospaced())
-                                            .foregroundStyle(msg.role == "user" ? .blue : .green)
-                                        Text(msg.preview)
-                                            .font(.caption.monospaced())
-                                            .textSelection(.enabled)
-                                            .lineLimit(4)
+                            ProCard(tint: inboundAccent, padding: 12) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ProSectionHeader(
+                                        title: "LLM Conversation & Tool Loop Delta",
+                                        systemImage: "sparkles",
+                                        badge: diff.llmMessageGrowth.map { "\($0 >= 0 ? "+" : "")\($0) msgs" },
+                                        tint: inboundAccent
+                                    )
+                                    if let growth = diff.llmMessageGrowth {
+                                        Text("Messages delta: \(growth >= 0 ? "+" : "")\(growth) · System prompt: \(diff.systemPromptChanged == true ? "Changed" : "Unchanged")")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
-                                    .padding(8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                                    if !diff.addedTools.isEmpty {
+                                        Text("Added tools: \(diff.addedTools.joined(separator: ", "))")
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(addedAccent)
+                                    }
+                                    if !diff.removedTools.isEmpty {
+                                        Text("Removed tools: \(diff.removedTools.joined(separator: ", "))")
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(removedAccent)
+                                    }
+                                    ForEach(diff.newLLMMessages) { msg in
+                                        let roleColor = msg.role == "user" ? inboundAccent : addedAccent
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text("#\(msg.id) · \(msg.role.uppercased())")
+                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(roleColor)
+                                            Text(msg.preview)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .textSelection(.enabled)
+                                                .lineLimit(4)
+                                        }
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            TorwaechterTheme.consoleBackground(for: colorScheme),
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
+                                        )
+                                    }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .torwaechterCard(tint: .accentColor, padding: 12)
                         }
 
-                        TurnDiffSectionCard(title: "Added Fields", items: diff.addedHeaders + diff.addedQuery + diff.addedBodyFields, tint: .green)
-                        TurnDiffSectionCard(title: "Changed Fields", items: diff.changedHeaders + diff.changedQuery + diff.changedBodyFields, tint: .orange)
-                        TurnDiffSectionCard(title: "Removed Fields", items: diff.removedHeaders + diff.removedQuery + diff.removedBodyFields, tint: .red)
+                        TurnDiffSectionCard(title: "Added Fields", items: diff.addedHeaders + diff.addedQuery + diff.addedBodyFields, tint: addedAccent)
+                        TurnDiffSectionCard(title: "Changed Fields", items: diff.changedHeaders + diff.changedQuery + diff.changedBodyFields, tint: outboundAccent)
+                        TurnDiffSectionCard(title: "Removed Fields", items: diff.removedHeaders + diff.removedQuery + diff.removedBodyFields, tint: removedAccent)
                     } else {
                         ContentUnavailableView {
                             Label("Compare Two Requests in This Session", systemImage: "doc.on.doc")
@@ -572,11 +629,20 @@ struct CompareView: View {
                 }
                 .padding(16)
             }
+            .background(TorwaechterTheme.canvasBackground(for: colorScheme))
         }
     }
 
     private var sessionCompareBody: some View {
-        VStack(spacing: 0) {
+        let outboundAccent = TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+        let inboundAccent = TorwaechterTheme.categoryColor("api", scheme: colorScheme)
+        let positiveAccent = TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+        let newHostAccent = TorwaechterTheme.categoryColor("telemetry", scheme: colorScheme)
+        let sessionAColor = colorScheme == .dark
+            ? Color(red: 0.56, green: 0.61, blue: 0.70).opacity(0.70)
+            : Color(red: 0.45, green: 0.50, blue: 0.58).opacity(0.60)
+
+        return VStack(spacing: 0) {
             // Pinned Session A ↔ Session B Picker Bar
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
@@ -618,21 +684,23 @@ struct CompareView: View {
                 if isSameSessionSelected {
                     Label("Select two different sessions to compare changes.", systemImage: "info.circle")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(outboundAccent)
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(.bar)
+            .background(TorwaechterTheme.elevatedBackground(for: colorScheme))
 
-            Divider()
+            Rectangle()
+                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                .frame(height: 1)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if !compareError.isEmpty {
                         Text(compareError)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme))
                     }
 
                     if routes.isEmpty && statsA.records == 0 && statsB.records == 0 {
@@ -671,7 +739,7 @@ struct CompareView: View {
                                 systemImage: "arrow.up.right",
                                 value: ByteFormatter.signedDelta(summary.outboundDelta),
                                 subtitle: "\(ByteFormatter.format(summary.outboundA)) → \(ByteFormatter.format(summary.outboundB))",
-                                tint: summary.outboundDelta > 0 ? .orange : .green
+                                tint: summary.outboundDelta > 0 ? outboundAccent : positiveAccent
                             )
                             .help("Change in outgoing bytes from Session A to Session B (B − A).")
 
@@ -680,7 +748,7 @@ struct CompareView: View {
                                 systemImage: "arrow.down.left",
                                 value: ByteFormatter.signedDelta(summary.inboundDelta),
                                 subtitle: "\(ByteFormatter.format(summary.inboundA)) → \(ByteFormatter.format(summary.inboundB))",
-                                tint: .blue
+                                tint: inboundAccent
                             )
                             .help("Change in incoming bytes from Session A to Session B (B − A).")
 
@@ -691,7 +759,7 @@ struct CompareView: View {
                                 subtitle: summary.newlyContactedHosts.isEmpty
                                     ? "No new hosts in Session B"
                                     : summary.newlyContactedHosts.prefix(2).joined(separator: ", "),
-                                tint: summary.newlyContactedHosts.isEmpty ? .green : .purple
+                                tint: summary.newlyContactedHosts.isEmpty ? positiveAccent : newHostAccent
                             )
                             .help("Hosts seen in Session B that were never contacted during Session A.")
 
@@ -700,204 +768,234 @@ struct CompareView: View {
                                 systemImage: "exclamationmark.shield.fill",
                                 value: (summary.findingsDelta > 0 ? "+" : "") + "\(summary.findingsDelta)",
                                 subtitle: "\(summary.findingsA) → \(summary.findingsB) matches",
-                                tint: summary.findingsDelta > 0 ? .orange : .green
+                                tint: summary.findingsDelta > 0 ? outboundAccent : positiveAccent
                             )
                             .help("Change in privacy rule matches from Session A to Session B.")
                         }
 
                         // Newly Contacted Hosts Banner
                         if !summary.newlyContactedHosts.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Label("Newly Appearing Hosts in Session B", systemImage: "sparkles")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.purple)
-                                FlowChipLayout(spacing: 6) {
-                                    ForEach(summary.newlyContactedHosts, id: \.self) { host in
-                                        let isActive = routeFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-                                            .caseInsensitiveCompare(host) == .orderedSame
-                                        Button {
-                                            routeFilter = isActive ? "" : host
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                Text(host)
-                                                    .font(.caption.bold().monospaced())
-                                                if isActive {
-                                                    Image(systemName: "xmark.circle.fill")
-                                                        .font(.caption2)
+                            ProCard(tint: newHostAccent, padding: 12) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ProSectionHeader(
+                                        title: "Newly Appearing Hosts in Session B",
+                                        systemImage: "sparkles",
+                                        count: summary.newlyContactedHosts.count,
+                                        tint: newHostAccent
+                                    )
+                                    FlowChipLayout(spacing: 6) {
+                                        ForEach(summary.newlyContactedHosts, id: \.self) { host in
+                                            let isActive = routeFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                .caseInsensitiveCompare(host) == .orderedSame
+                                            Button {
+                                                routeFilter = isActive ? "" : host
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Text(host)
+                                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                                    if isActive {
+                                                        Image(systemName: "xmark.circle.fill")
+                                                            .font(.caption2)
+                                                    }
                                                 }
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(
+                                                    newHostAccent.opacity(isActive ? 0.28 : (colorScheme == .dark ? 0.18 : 0.12)),
+                                                    in: Capsule()
+                                                )
+                                                .foregroundStyle(newHostAccent)
+                                                .overlay(
+                                                    Capsule()
+                                                        .strokeBorder(
+                                                            isActive ? newHostAccent.opacity(0.8) : TorwaechterTheme.badgeStroke(newHostAccent, scheme: colorScheme),
+                                                            lineWidth: isActive ? 1.0 : 0.75
+                                                        )
+                                                )
                                             }
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                Color.purple.opacity(isActive ? 0.3 : 0.18),
-                                                in: Capsule()
-                                            )
-                                            .foregroundStyle(.purple)
-                                            .overlay(
-                                                Capsule()
-                                                    .strokeBorder(isActive ? Color.purple.opacity(0.75) : Color.clear, lineWidth: 1)
-                                            )
+                                            .buttonStyle(.plain)
+                                            .help("New in Session B. Click to filter routes below to \(host).")
                                         }
-                                        .buttonStyle(.plain)
-                                        .help("New in Session B. Click to filter routes below to \(host).")
                                     }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .torwaechterCard(tint: .purple, padding: 12)
                         }
 
-                        // Side-by-Side Host Delta Chart
+                        // Side-by-Side Host Delta Chart (2-slot alignment preserved: slot A/B in .position(by:))
                         if !summary.hostDeltas.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Host Traffic Delta (Session A vs Session B)")
-                                    .font(.headline)
-                                Chart(chartPoints) { pt in
-                                    BarMark(
-                                        x: .value("Bytes", pt.bytes),
-                                        y: .value("Host", pt.host)
+                            ProCard(padding: 14) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    ProSectionHeader(
+                                        title: "Host Traffic Delta (Session A vs Session B)",
+                                        systemImage: "chart.bar.xaxis",
+                                        count: summary.hostDeltas.count
                                     )
-                                    .position(by: .value("Slot", pt.slot))
-                                    .foregroundStyle(by: .value("Session", pt.sessionLabel))
-                                    .cornerRadius(3)
-                                }
-                                .chartForegroundStyleScale([
-                                    "Session A": Color.secondary.opacity(0.65),
-                                    "Session B": Color.blue,
-                                    "Session B (New Host)": Color.purple
-                                ])
-                                .chartXAxis {
-                                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                                        AxisGridLine()
-                                        AxisValueLabel {
-                                            if let bytes = value.as(Int.self) {
-                                                Text(ByteFormatter.format(bytes))
-                                                    .font(.caption2.monospacedDigit())
+                                    Chart(chartPoints) { pt in
+                                        BarMark(
+                                            x: .value("Bytes", pt.bytes),
+                                            y: .value("Host", pt.host)
+                                        )
+                                        .position(by: .value("Slot", pt.slot))
+                                        .foregroundStyle(by: .value("Session", pt.sessionLabel))
+                                        .cornerRadius(3)
+                                    }
+                                    .chartForegroundStyleScale([
+                                        "Session A": sessionAColor,
+                                        "Session B": inboundAccent,
+                                        "Session B (New Host)": newHostAccent
+                                    ])
+                                    .chartXAxis {
+                                        AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75))
+                                                .foregroundStyle(TorwaechterTheme.hairline(for: colorScheme))
+                                            AxisValueLabel {
+                                                if let bytes = value.as(Int.self) {
+                                                    Text(ByteFormatter.format(bytes))
+                                                        .font(.caption2.monospacedDigit())
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                .chartYAxis {
-                                    AxisMarks(preset: .aligned, position: .leading) { value in
-                                        AxisValueLabel(centered: true) {
-                                            if let host = value.as(String.self) {
-                                                Text(host)
-                                                    .font(.caption.monospaced())
-                                                    .lineLimit(1)
+                                    .chartYAxis {
+                                        AxisMarks(preset: .aligned, position: .leading) { value in
+                                            AxisValueLabel(centered: true) {
+                                                if let host = value.as(String.self) {
+                                                    Text(host)
+                                                        .font(.caption.monospaced())
+                                                        .lineLimit(1)
+                                                }
                                             }
                                         }
                                     }
+                                    .chartLegend(position: .bottom, alignment: .leading)
+                                    .frame(height: CGFloat(max(160, summary.hostDeltas.count * 38 + 40)))
                                 }
-                                .chartLegend(position: .bottom, alignment: .leading)
-                                .frame(height: CGFloat(max(160, summary.hostDeltas.count * 38 + 40)))
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .torwaechterCard()
                         }
 
                         // Route-Grouped Field Stability Table
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
+                        ProCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text("Route-Grouped Field Stability")
+                                                .font(.headline)
+                                            HelpPopoverButton(
+                                                title: "Why 'Stable' Is Amber",
+                                                message: "Compares fields sent to the same endpoint across Session A and Session B. Stable (amber) fields kept the exact same value across sessions—a common sign of persistent device, account, or tracking IDs. Changed (green) values varied between runs. Added (blue) appeared only in Session B; Removed (red) appeared only in Session A; Withheld (gray) were omitted by your capture profile."
+                                            )
+                                        }
+                                        Text("Stable fields stay constant across sessions (potential persistent identifiers); changed values vary across runs.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
                                     HStack(spacing: 6) {
-                                        Text("Route-Grouped Field Stability")
-                                            .font(.headline)
-                                        HelpPopoverButton(
-                                            title: "Why 'Stable' Is Orange",
-                                            message: "Compares fields sent to the same endpoint across Session A and Session B. Stable (orange) fields kept the exact same value across sessions—a common sign of persistent device, account, or tracking IDs. Changed (green) values varied between runs. Added (blue) appeared only in Session B; Removed (red) appeared only in Session A; Withheld (gray) were omitted by your capture profile."
-                                        )
-                                    }
-                                    Text("Stable fields stay constant across sessions (potential persistent identifiers); changed values vary across runs.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                HStack(spacing: 6) {
-                                    TextField("Search routes or fields", text: $routeFilter)
-                                        .textFieldStyle(.roundedBorder)
-                                        .frame(width: 210)
-                                    if !routeFilter.isEmpty {
-                                        Button {
-                                            routeFilter = ""
-                                        } label: {
-                                            Image(systemName: "xmark.circle.fill")
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "magnifyingglass")
+                                                .font(.system(size: 10.5))
                                                 .foregroundStyle(.secondary)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help("Clear search")
-                                    }
-                                }
-                            }
-
-                            // Color Legend
-                            HStack(spacing: 8) {
-                                StabilityLegendChip(
-                                    label: "stable",
-                                    color: .orange,
-                                    helpText: "Same value in both sessions (possible persistent ID)."
-                                )
-                                StabilityLegendChip(
-                                    label: "changed",
-                                    color: .green,
-                                    helpText: "Value differed between sessions."
-                                )
-                                StabilityLegendChip(
-                                    label: "added",
-                                    color: .blue,
-                                    helpText: "Only present in Session B."
-                                )
-                                StabilityLegendChip(
-                                    label: "removed",
-                                    color: .red,
-                                    helpText: "Only present in Session A."
-                                )
-                                StabilityLegendChip(
-                                    label: "withheld",
-                                    color: .secondary,
-                                    helpText: "Value omitted by capture profile; stability not compared."
-                                )
-                            }
-
-                            if filteredRoutes.isEmpty {
-                                HStack(spacing: 10) {
-                                    Text("No routes match the current search.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if !routeFilter.isEmpty {
-                                        Button("Clear Search") {
-                                            routeFilter = ""
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                    }
-                                }
-                                .padding(.vertical, 8)
-                            } else {
-                                VStack(spacing: 8) {
-                                    ForEach(filteredRoutes) { row in
-                                        RouteStabilityCard(
-                                            row: row,
-                                            isExpanded: expandedRoutes.contains(row.id),
-                                            onToggle: {
-                                                if expandedRoutes.contains(row.id) {
-                                                    expandedRoutes.remove(row.id)
-                                                } else {
-                                                    expandedRoutes.insert(row.id)
+                                            TextField("Search routes or fields…", text: $routeFilter)
+                                                .textFieldStyle(.plain)
+                                                .font(.system(size: 11.5, design: .monospaced))
+                                                .frame(width: 190)
+                                            if !routeFilter.isEmpty {
+                                                Button {
+                                                    routeFilter = ""
+                                                } label: {
+                                                    Image(systemName: "xmark.circle.fill")
+                                                        .font(.system(size: 11))
+                                                        .foregroundStyle(.secondary)
                                                 }
+                                                .buttonStyle(.plain)
+                                                .help("Clear search")
                                             }
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            TorwaechterTheme.elevatedBackground(for: colorScheme),
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
                                         )
                                     }
                                 }
+
+                                // Color Legend
+                                HStack(spacing: 8) {
+                                    StabilityLegendChip(
+                                        label: "stable",
+                                        color: outboundAccent,
+                                        helpText: "Same value in both sessions (possible persistent ID)."
+                                    )
+                                    StabilityLegendChip(
+                                        label: "changed",
+                                        color: positiveAccent,
+                                        helpText: "Value differed between sessions."
+                                    )
+                                    StabilityLegendChip(
+                                        label: "added",
+                                        color: inboundAccent,
+                                        helpText: "Only present in Session B."
+                                    )
+                                    StabilityLegendChip(
+                                        label: "removed",
+                                        color: TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme),
+                                        helpText: "Only present in Session A."
+                                    )
+                                    StabilityLegendChip(
+                                        label: "withheld",
+                                        color: .secondary,
+                                        helpText: "Value omitted by capture profile; stability not compared."
+                                    )
+                                }
+
+                                if filteredRoutes.isEmpty {
+                                    HStack(spacing: 10) {
+                                        Text("No routes match the current search.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if !routeFilter.isEmpty {
+                                            Button("Clear Search") {
+                                                routeFilter = ""
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                        }
+                                    }
+                                    .padding(.vertical, 8)
+                                } else {
+                                    VStack(spacing: 8) {
+                                        ForEach(filteredRoutes) { row in
+                                            RouteStabilityCard(
+                                                row: row,
+                                                isExpanded: expandedRoutes.contains(row.id),
+                                                onToggle: {
+                                                    if expandedRoutes.contains(row.id) {
+                                                        expandedRoutes.remove(row.id)
+                                                    } else {
+                                                        expandedRoutes.insert(row.id)
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .torwaechterCard()
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(TorwaechterTheme.canvasBackground(for: colorScheme))
         }
     }
 
@@ -944,6 +1042,7 @@ struct CompareView: View {
 // MARK: - Supporting Compare Cards & Badges
 
 private struct DeltaMetricCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let systemImage: String
     let value: String
@@ -951,34 +1050,46 @@ private struct DeltaMetricCard: View {
     let tint: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10, weight: .semibold))
+        ProCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(tint)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            TorwaechterTheme.badgeFill(tint, scheme: colorScheme),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(TorwaechterTheme.badgeStroke(tint, scheme: colorScheme), lineWidth: 0.75)
+                        )
+                    Text(title.uppercased())
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .tracking(0.45)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(value)
+                    .font(.system(size: 21, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(tint)
-                    .frame(width: 20, height: 20)
-                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                Text(title)
-                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(subtitle)
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Text(value)
-                .font(.title2.bold().monospacedDigit())
-                .foregroundStyle(tint)
-                .lineLimit(1)
-            Text(subtitle)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(padding: 12)
     }
 }
 
 private struct StabilityLegendChip: View {
+    @Environment(\.colorScheme) private var colorScheme
     let label: String
     let color: Color
     let helpText: String
@@ -986,29 +1097,38 @@ private struct StabilityLegendChip: View {
     var body: some View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 7, height: 7)
-            Text(label).font(.caption2.bold())
+            Text(label).font(.system(size: 10.5, weight: .bold))
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(color.opacity(0.14), in: Capsule())
+        .background(TorwaechterTheme.badgeFill(color, scheme: colorScheme), in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(color, scheme: colorScheme), lineWidth: 0.75)
+        )
         .foregroundStyle(color)
         .help(helpText)
     }
 }
 
 private struct RouteStabilityCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let row: CompareRouteRow
     let isExpanded: Bool
     let onToggle: () -> Void
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let stableAccent = TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+        let changedAccent = TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+        let addedAccent = TorwaechterTheme.categoryColor("api", scheme: colorScheme)
+        let removedAccent = TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+
         VStack(alignment: .leading, spacing: 8) {
             Button(action: onToggle) {
                 HStack(spacing: 8) {
-                    HTTPMethodBadge(method: row.method)
+                    ProMethodPill(method: row.method)
                     Text(row.hostAndPath)
-                        .font(.caption.bold().monospaced())
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
@@ -1036,16 +1156,16 @@ private struct RouteStabilityCard: View {
                 } else {
                     FlowChipLayout(spacing: 5) {
                         ForEach(row.stable, id: \.self) { field in
-                            FieldStabilityBadge(field: field, kind: "stable", color: .orange)
+                            FieldStabilityBadge(field: field, kind: "stable", color: stableAccent)
                         }
                         ForEach(row.changed, id: \.self) { field in
-                            FieldStabilityBadge(field: field, kind: "changed", color: .green)
+                            FieldStabilityBadge(field: field, kind: "changed", color: changedAccent)
                         }
                         ForEach(row.added, id: \.self) { field in
-                            FieldStabilityBadge(field: field, kind: "added", color: .blue)
+                            FieldStabilityBadge(field: field, kind: "added", color: addedAccent)
                         }
                         ForEach(row.removed, id: \.self) { field in
-                            FieldStabilityBadge(field: field, kind: "removed", color: .red)
+                            FieldStabilityBadge(field: field, kind: "removed", color: removedAccent)
                         }
                         ForEach(row.withheld, id: \.self) { field in
                             FieldStabilityBadge(field: field, kind: "withheld", color: .secondary)
@@ -1056,14 +1176,15 @@ private struct RouteStabilityCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.65), in: shape)
+        .background(TorwaechterTheme.elevatedBackground(for: colorScheme), in: shape)
         .overlay(
-            shape.strokeBorder(.separator.opacity(0.5), lineWidth: 0.75)
+            shape.strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
         )
     }
 }
 
 private struct FieldStabilityBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let field: String
     let kind: String
     let color: Color
@@ -1088,72 +1209,89 @@ private struct FieldStabilityBadge: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(field)
-                .font(.caption2.bold().monospaced())
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
             Text(kind)
                 .font(.system(size: 9, weight: .medium))
                 .opacity(0.85)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(color.opacity(0.16), in: Capsule())
+        .background(TorwaechterTheme.badgeFill(color, scheme: colorScheme), in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(TorwaechterTheme.badgeStroke(color, scheme: colorScheme), lineWidth: 0.75)
+        )
         .foregroundStyle(color)
         .help(helpText)
     }
 }
 
 private struct TurnDiffSectionCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let items: [FieldDeltaItem]
     let tint: Color
 
     var body: some View {
+        let palette = SyntaxPalette.forScheme(colorScheme)
+        let addedColor = TorwaechterTheme.methodColor("POST", scheme: colorScheme)
+        let removedColor = TorwaechterTheme.statusColor(500, tier: .tlsFailed, scheme: colorScheme)
+
         if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(title)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(tint)
-                    Spacer()
-                    Text("\(items.count)")
-                        .font(.caption.bold().monospacedDigit())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(tint.opacity(0.14), in: Capsule())
-                        .foregroundStyle(tint)
-                }
-                Divider()
-                ForEach(items.prefix(80)) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.key)
-                            .font(.caption.bold().monospaced())
-                        if let oldVal = item.oldValue, let newVal = item.newValue {
-                            Text("- \(oldVal)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.red)
-                                .textSelection(.enabled)
-                            Text("+ \(newVal)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.green)
-                                .textSelection(.enabled)
-                        } else if let newVal = item.newValue {
-                            Text("+ \(newVal)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.green)
-                                .textSelection(.enabled)
-                        } else if let oldVal = item.oldValue {
-                            Text("- \(oldVal)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.red)
-                                .textSelection(.enabled)
+            ProCard(padding: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ProSectionHeader(
+                        title: title,
+                        systemImage: "arrow.left.arrow.right.square",
+                        count: items.count,
+                        tint: tint
+                    )
+                    Rectangle()
+                        .fill(TorwaechterTheme.hairline(for: colorScheme))
+                        .frame(height: 1)
+
+                    ForEach(items.prefix(80)) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.key)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.key)
+                            if let oldVal = item.oldValue {
+                                diffLine(prefix: "-", value: oldVal, accent: removedColor)
+                            }
+                            if let newVal = item.newValue {
+                                diffLine(prefix: "+", value: newVal, accent: addedColor)
+                            }
+                        }
+                        if item.id != items.prefix(80).last?.id {
+                            Rectangle()
+                                .fill(TorwaechterTheme.hairline(for: colorScheme))
+                                .frame(height: 1)
+                                .opacity(0.45)
                         }
                     }
-                    if item.id != items.prefix(80).last?.id {
-                        Divider().opacity(0.35)
-                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .torwaechterCard(padding: 12)
         }
+    }
+
+    @ViewBuilder
+    private func diffLine(prefix: String, value: String, accent: Color) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(prefix)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(accent)
+            if let sentinelPill = ProSentinelPill(sentinel: value) {
+                sentinelPill
+            } else {
+                Text(value)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(accent)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(accent.opacity(colorScheme == .dark ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }

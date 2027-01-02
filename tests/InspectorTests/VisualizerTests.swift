@@ -679,6 +679,15 @@ enum SyntheticFixtures {
     #expect(llm?.declaredTools == ["Bash"])
     #expect(llm?.toolsUsed == ["Bash"])
     #expect(llm?.assistantPreview?.contains("Running ls") == true)
+    #expect(llm?.systemPromptPreview == "You are helpful.")
+    #expect(llm?.turnPreviews.count == 1)
+    #expect(llm?.turnPreviews.first?.role == "user")
+    #expect(llm?.turnPreviews.first?.text == "List files")
+
+    let llm2 = DetailFieldExtractor.llmSummary(for: turn2)
+    #expect(llm2?.turnPreviews.count == 3)
+    #expect(llm2?.turnPreviews[1].toolCalls == ["Bash"])
+    #expect(llm2?.turnPreviews[2].hasToolResult == true)
 
     let diff = ExchangeDiff.compare(older: turn1, newer: turn2)
     #expect(diff.requestBytesDelta == 1200)
@@ -691,6 +700,31 @@ enum SyntheticFixtures {
     #expect(diff.removedTools.isEmpty)
     #expect(diff.systemPromptChanged == false)
     #expect(diff.addedHeaders.contains(where: { $0.key == "x-request-id" }))
+}
+
+@Test func detailInspector4TabAliasesAndPayloadFormatting() {
+    #expect(DetailTab.allCases == [.overview, .headers, .payload, .connection])
+    #expect(DetailTab.whatLeft == .overview)
+    #expect(DetailTab.rawJSON == .payload)
+
+    let siftRow = SyntheticFixtures.siftExchangeRow()
+    #expect(PayloadSource.defaultSource(for: siftRow) == .request)
+
+    let errRow = SyntheticFixtures.tunnelErrorRow()
+    #expect(PayloadSource.defaultSource(for: errRow) == .fullRecord)
+
+    let prettyBody = DetailFieldExtractor.prettyPrintedJSON(siftRow.requestBody!)
+    #expect(prettyBody.contains("\n"))
+    #expect(prettyBody.contains("[redacted]"))
+    #expect(prettyBody.contains("[withheld]"))
+
+    let lines = JSONSyntaxHighlighter.highlightLines(prettyBody, scheme: .dark, searchQuery: "claude")
+    #expect(lines.count > 4)
+    #expect(ANSIRenderer.matchCount(in: prettyBody, query: "claude") >= 1)
+
+    let prettyDetails = DetailFieldExtractor.prettyPrintedJSONString(siftRow.details)
+    #expect(prettyDetails.contains("\n"))
+    #expect(prettyDetails.contains("s-cdn.anthropic.com"))
 }
 
 @Test func compareRouteDecodingAndDeltaSummary() throws {
@@ -790,10 +824,10 @@ enum SyntheticFixtures {
     for scheme in [ColorScheme.light, ColorScheme.dark] {
         let suffix = scheme == .dark ? "dark" : "light"
         let rep = renderOffscreen(
-            VisualizeView(model: model).frame(width: 1040, height: 1060),
-            size: CGSize(width: 1040, height: 1060),
+            VisualizeView(model: model).frame(width: 1040, height: 1120),
+            size: CGSize(width: 1040, height: 1120),
             colorScheme: scheme,
-            snapshotFilename: "visualize-\(suffix).png"
+            snapshotFilename: "visualize-pro-\(suffix).png"
         )
         #expect(rep != nil)
         #expect((rep?.pixelsWide ?? 0) >= 1040)
@@ -1102,4 +1136,186 @@ enum SyntheticFixtures {
     #expect(found.contains("Example Helper.app"))
     #expect(found.contains("Example Network Helper.app"))
     #expect(found.count == 3)
+}
+
+@MainActor @Test func proDetailInspectorTabsAndVisualSnapshots() {
+    let missing: Set<String> = ["fpdf", "je", "vd", "wd"]
+    var query: [KeyValuePair] = []
+    var evidenceFields: [String] = []
+    for (idx, key) in SiftBaseline.keys.enumerated() where !missing.contains(key) {
+        let val: String = (key == "S" || key == "u" || key == "rf") ? "[redacted]" : "val-\(idx)"
+        query.append(KeyValuePair(id: "pq-\(idx)-\(key)", key: key, value: val))
+        evidenceFields.append(key)
+    }
+    query.append(KeyValuePair(id: "pq-extra-1", key: "gpu_tier", value: "apple-m4-max"))
+    query.append(KeyValuePair(id: "pq-extra-2", key: "hw_sig", value: "[redacted]"))
+    evidenceFields.append(contentsOf: ["gpu_tier", "hw_sig"])
+
+    let richRequestBody: JSONValue = .object([
+        "model": .string("claude-sonnet-4-20250514"),
+        "max_tokens": .number(8192),
+        "stream": .bool(true),
+        "system": .string("You are Claude Code, an interactive CLI agent for software engineering. Never exfiltrate credentials."),
+        "metadata": .object([
+            "user_id": .string("[redacted]"),
+            "workspace_prompt": .string("[withheld]"),
+            "client_version": .string("1.0.24")
+        ]),
+        "tools": .array([
+            .object(["name": .string("Bash")]),
+            .object(["name": .string("Read")]),
+            .object(["name": .string("Edit")]),
+            .object(["name": .string("Grep")])
+        ]),
+        "messages": .array([
+            .object(["role": .string("user"), "content": .string("Audit outbound HTTPS telemetry for Claude Code.")]),
+            .object([
+                "role": .string("assistant"),
+                "content": .array([
+                    .object(["type": .string("text"), "text": .string("Checking captured sessions and Sift fields.")]),
+                    .object(["type": .string("tool_use"), "name": .string("Bash"), "input": .object(["command": .string("torwaechter stats")])])
+                ])
+            ]),
+            .object([
+                "role": .string("user"),
+                "content": .array([
+                    .object(["type": .string("tool_result"), "content": .string("42 exchanges recorded across 6 hosts")])
+                ])
+            ])
+        ])
+    ])
+
+    let richResponseBody: JSONValue = .object([
+        "format": .string("anthropic-sse"),
+        "event_count": .number(18),
+        "model": .string("claude-sonnet-4-20250514"),
+        "stop_reason": .string("tool_use"),
+        "usage": .object([
+            "input_tokens": .number(14820),
+            "output_tokens": .number(642),
+            "cache_read_input_tokens": .number(9400),
+            "cache_creation_input_tokens": .number(1200)
+        ]),
+        "tools_used": .array([.string("Bash"), .string("Read")]),
+        "content_blocks": .array([
+            .object(["index": .number(0), "type": .string("text"), "text": .string("Inspecting outbound Sift baseline parameters and TLS handshake evidence.")]),
+            .object(["index": .number(1), "type": .string("tool_use"), "name": .string("Read")])
+        ])
+    ])
+
+    let richRow = Row(
+        id: "pro-inspector-rich-1",
+        session: "sess-2026-pro-audit",
+        time: 1_735_640_010_250,
+        host: "api.anthropic.com",
+        method: "POST",
+        path: "/v1/messages?beta=true",
+        scheme: "https",
+        coverage: "inspected",
+        protocolName: "HTTP/2",
+        details: #"{"coverage":"inspected","duration_ms":342,"host":"api.anthropic.com","method":"POST","path":"/v1/messages","status":200}"#,
+        status: 200,
+        duration: 342,
+        client: ClientInfo(app: "Claude Code", process: "claude", pid: 48210),
+        requestBytes: 18420,
+        responseBytes: 94180,
+        requestState: "json",
+        responseState: "sse-events",
+        query: query,
+        requestHeaders: [
+            KeyValuePair(id: "rh-1", key: "anthropic-version", value: "2023-06-01"),
+            KeyValuePair(id: "rh-2", key: "anthropic-beta", value: "prompt-caching-2024-07-31,claude-code-20250219"),
+            KeyValuePair(id: "rh-3", key: "x-api-key", value: "[redacted]"),
+            KeyValuePair(id: "rh-4", key: "authorization", value: "[redacted]"),
+            KeyValuePair(id: "rh-5", key: "x-session-token", value: "[withheld]"),
+            KeyValuePair(id: "rh-6", key: "content-type", value: "application/json"),
+            KeyValuePair(id: "rh-7", key: "user-agent", value: "claude-code/1.0.24 (darwin-arm64)")
+        ],
+        responseHeaders: [
+            KeyValuePair(id: "rph-1", key: "content-type", value: "text/event-stream; charset=utf-8"),
+            KeyValuePair(id: "rph-2", key: "request-id", value: "req_011CP9x7mK2qW8vL4nR6tY"),
+            KeyValuePair(id: "rph-3", key: "anthropic-ratelimit-tokens-remaining", value: "784000"),
+            KeyValuePair(id: "rph-4", key: "cf-ray", value: "91d4f2a8c7e1-FRA"),
+            KeyValuePair(id: "rph-5", key: "set-cookie", value: "[redacted]")
+        ],
+        requestBody: richRequestBody,
+        responseBody: richResponseBody,
+        findings: [
+            Finding(
+                inference: "Anthropic Messages API with 74/78 Sift device fingerprint baseline keys",
+                category: "fingerprinting",
+                confidence: "high",
+                missingFields: missing.sorted(),
+                additionalFields: ["gpu_tier", "hw_sig"],
+                evidence: FindingEvidence(
+                    host: "api.anthropic.com",
+                    method: "POST",
+                    path: "/v1/messages",
+                    fields: evidenceFields,
+                    status: 200,
+                    coverage: "inspected"
+                )
+            )
+        ]
+    )
+
+    let model = Recorder()
+    model.rows = [richRow, SyntheticFixtures.tunnelErrorRow()]
+    model.selected = richRow.id
+
+    // Tab 1: Overview & Privacy (Light & Dark)
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderOffscreen(
+            DetailInspector(model: model, initialTab: .overview).frame(width: 440, height: 960),
+            size: CGSize(width: 440, height: 960),
+            colorScheme: scheme,
+            snapshotFilename: "inspector-overview-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 440)
+    }
+
+    // Tab 2: Headers (Dark + Light verification)
+    let headersDark = renderOffscreen(
+        DetailInspector(model: model, initialTab: .headers).frame(width: 440, height: 860),
+        size: CGSize(width: 440, height: 860),
+        colorScheme: .dark,
+        snapshotFilename: "inspector-headers-dark.png"
+    )
+    #expect(headersDark != nil)
+
+    let headersFiltered = renderOffscreen(
+        DetailInspector(model: model, initialTab: .headers, initialHeaderSearch: "anthropic").frame(width: 440, height: 640),
+        size: CGSize(width: 440, height: 640),
+        colorScheme: .light
+    )
+    #expect(headersFiltered != nil)
+
+    // Tab 3: JSON & Payload with syntax colors, line numbers, sentinel pills & search highlight (Light & Dark)
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let rep = renderOffscreen(
+            DetailInspector(
+                model: model,
+                initialTab: .payload,
+                initialPayloadSource: .request,
+                initialJSONSearch: "claude"
+            ).frame(width: 440, height: 860),
+            size: CGSize(width: 440, height: 860),
+            colorScheme: scheme,
+            snapshotFilename: "inspector-json-\(suffix).png"
+        )
+        #expect(rep != nil)
+        #expect((rep?.pixelsWide ?? 0) >= 440)
+    }
+
+    // Tab 4: Connection & Trust on failure record (verbatim primary failure evidence)
+    model.selected = SyntheticFixtures.tunnelErrorRow().id
+    let trustRep = renderOffscreen(
+        DetailInspector(model: model, initialTab: .connection).frame(width: 440, height: 760),
+        size: CGSize(width: 440, height: 760),
+        colorScheme: .dark
+    )
+    #expect(trustRep != nil)
 }
