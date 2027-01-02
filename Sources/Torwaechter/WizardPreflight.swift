@@ -35,7 +35,50 @@ struct WizardPreflightReport: Sendable, Equatable {
     let isITermInstalled: Bool
     let isTerminalAppInstalled: Bool
     let hasEmbeddedNetworkExtension: Bool
+    let binarySurface: BinarySurfaceReport?
     let checkedAt: Date
+
+    init(
+        claudeCLIPath: String?,
+        claudeAppPath: String?,
+        isClaudeAppRunning: Bool,
+        checkedPort: UInt16,
+        isPortAvailable: Bool,
+        suggestedPort: UInt16,
+        isITermInstalled: Bool,
+        isTerminalAppInstalled: Bool,
+        hasEmbeddedNetworkExtension: Bool,
+        binarySurface: BinarySurfaceReport? = nil,
+        checkedAt: Date
+    ) {
+        self.claudeCLIPath = claudeCLIPath
+        self.claudeAppPath = claudeAppPath
+        self.isClaudeAppRunning = isClaudeAppRunning
+        self.checkedPort = checkedPort
+        self.isPortAvailable = isPortAvailable
+        self.suggestedPort = suggestedPort
+        self.isITermInstalled = isITermInstalled
+        self.isTerminalAppInstalled = isTerminalAppInstalled
+        self.hasEmbeddedNetworkExtension = hasEmbeddedNetworkExtension
+        self.binarySurface = binarySurface
+        self.checkedAt = checkedAt
+    }
+
+    func withBinarySurface(_ surface: BinarySurfaceReport?) -> WizardPreflightReport {
+        WizardPreflightReport(
+            claudeCLIPath: claudeCLIPath,
+            claudeAppPath: claudeAppPath,
+            isClaudeAppRunning: isClaudeAppRunning,
+            checkedPort: checkedPort,
+            isPortAvailable: isPortAvailable,
+            suggestedPort: suggestedPort,
+            isITermInstalled: isITermInstalled,
+            isTerminalAppInstalled: isTerminalAppInstalled,
+            hasEmbeddedNetworkExtension: hasEmbeddedNetworkExtension,
+            binarySurface: surface,
+            checkedAt: checkedAt
+        )
+    }
 
     var isClaudeCLIInstalled: Bool {
         claudeCLIPath != nil
@@ -78,6 +121,25 @@ enum WizardPreflightChecker: Sendable {
         let trimmed = portString.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsed = UInt16(trimmed) ?? defaultPort
         return run(port: parsed > 0 ? parsed : defaultPort)
+    }
+
+    /// Runs read-only environment preflight plus bounded asynchronous local binary surface inspection.
+    /// Returns `binarySurface == nil` gracefully for Generic Local Proxy or unresolved targets.
+    static func runAsync(
+        port: UInt16 = defaultPort,
+        targetKind: AppTargetKind = .genericProxy,
+        targetPath: String = "",
+        inspection: TargetInspectionResult? = nil,
+        timeout: Duration = BinarySurfaceInspector.defaultTimeout
+    ) async -> WizardPreflightReport {
+        let baseReport = run(port: port)
+        let resolvedInspection = inspection ?? inspectTarget(kind: targetKind, pathOrCommand: targetPath)
+        let surface = await BinarySurfaceInspector.inspect(
+            targetKind: targetKind,
+            inspection: resolvedInspection,
+            timeout: timeout
+        )
+        return baseReport.withBinarySurface(surface)
     }
 
     /// Searches `PATH` and common macOS user/Homebrew/Node install locations for the `claude` binary.

@@ -434,6 +434,9 @@ struct AppSetupWizardSheet: View {
     @State private var preflightReport: WizardPreflightReport?
     @State private var targetInspection: TargetInspectionResult?
     @State private var isCheckingPreflight = false
+    @State private var isInspectingBinarySurface = false
+    @State private var isBinarySurfaceExpanded = true
+    @State private var binarySurfaceTask: Task<Void, Never>?
     @State private var baselineRowCount: Int?
     @State private var copiedCommand = false
     @State private var copyResetTask: Task<Void, Never>?
@@ -627,6 +630,7 @@ struct AppSetupWizardSheet: View {
         }
         .onDisappear {
             copyResetTask?.cancel()
+            binarySurfaceTask?.cancel()
         }
     }
 
@@ -1068,9 +1072,9 @@ struct AppSetupWizardSheet: View {
             pathOrCommand: activeTargetPath
         )
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Live Environment Preflight")
                         .font(.headline)
                     Text("Read-only runtime detection of your target, loopback port, and available terminals.")
@@ -1096,6 +1100,15 @@ struct AppSetupWizardSheet: View {
                 networkExtensionPreflightRow(report: report)
             }
             .torwaechterCard(cornerRadius: 12, padding: 0)
+
+            if targetSelection.targetKind != .genericProxy,
+               (report?.binarySurface != nil || isInspectingBinarySurface) {
+                BinarySurfacePreflightCard(
+                    report: report?.binarySurface,
+                    isLoading: isInspectingBinarySurface,
+                    isExpanded: $isBinarySurfaceExpanded
+                )
+            }
 
             if isElectronTarget(inspection: inspection) {
                 ElectronTrustCaveatBanner()
@@ -1379,7 +1392,7 @@ struct AppSetupWizardSheet: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.vertical, 6.5)
     }
 
     // MARK: - Step 3: Capture Policy & Hosts
@@ -2147,7 +2160,14 @@ struct AppSetupWizardSheet: View {
         let portToCheck = portOverride ?? currentConfiguration.portNumber
         let kind = targetSelection.targetKind
         let pathOrCommand = activeTargetPath
+        let cachedSurface = preflightReport?.binarySurface
+        let isPortOnlyRefresh = (portOverride != nil)
         isCheckingPreflight = true
+
+        if !isPortOnlyRefresh {
+            binarySurfaceTask?.cancel()
+            binarySurfaceTask = nil
+        }
 
         Task.detached(priority: .userInitiated) {
             let report = WizardPreflightChecker.run(port: portToCheck)
@@ -2156,7 +2176,15 @@ struct AppSetupWizardSheet: View {
                 pathOrCommand: pathOrCommand
             )
             await MainActor.run {
-                self.preflightReport = report
+                let keepCachedSurface = isPortOnlyRefresh
+                    && kind != .genericProxy
+                    && inspection.exists
+                    && cachedSurface != nil
+                    && cachedSurface?.targetPath == inspection.resolvedPath
+
+                self.preflightReport = keepCachedSurface
+                    ? report.withBinarySurface(cachedSurface)
+                    : report
                 self.targetInspection = inspection
                 self.isCheckingPreflight = false
 
@@ -2174,6 +2202,32 @@ struct AppSetupWizardSheet: View {
                         targetPath: self.activeTargetPath,
                         inspection: inspection
                     )
+                }
+
+                // Launch bounded read-only binary surface inspection asynchronously so Step 2 stays instant.
+                guard !keepCachedSurface else { return }
+
+                self.binarySurfaceTask?.cancel()
+                guard kind != .genericProxy, inspection.exists, let resolvedPath = inspection.resolvedPath else {
+                    self.isInspectingBinarySurface = false
+                    self.binarySurfaceTask = nil
+                    return
+                }
+
+                self.isInspectingBinarySurface = true
+                self.binarySurfaceTask = Task.detached(priority: .utility) {
+                    let surface = await BinarySurfaceInspector.inspect(
+                        targetKind: kind,
+                        inspection: inspection
+                    )
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard self.targetInspection?.resolvedPath == resolvedPath else { return }
+                        if let currentReport = self.preflightReport {
+                            self.preflightReport = currentReport.withBinarySurface(surface)
+                        }
+                        self.isInspectingBinarySurface = false
+                    }
                 }
             }
         }
@@ -2389,5 +2443,398 @@ struct ReverseProxyScopeWarningBanner: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .torwaechterCard(tint: accent, cornerRadius: 11, padding: 11)
+    }
+}
+
+// MARK: - Local Binary Surface (Read-Only) Card
+
+struct BinarySurfacePreflightCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let report: BinarySurfaceReport?
+    let isLoading: Bool
+    @Binding var isExpanded: Bool
+
+    @State private var copiedEslogger = false
+    @State private var copyResetTask: Task<Void, Never>?
+
+    private static let maxVisibleImportPills = 12
+
+    private var headerAccent: Color {
+        TorwaechterTheme.categoryColor("api", scheme: colorScheme)
+    }
+
+    private var frameworkAccent: Color {
+        TorwaechterTheme.categoryColor("configuration", scheme: colorScheme)
+    }
+
+    private var elevatedEntitlementAccent: Color {
+        TorwaechterTheme.categoryColor("fingerprinting", scheme: colorScheme)
+    }
+
+    private var standardEntitlementAccent: Color {
+        TorwaechterTheme.categoryColor("sdk", scheme: colorScheme)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            headerBar
+
+            if isExpanded {
+                Divider()
+                    .opacity(0.6)
+
+                if let report {
+                    expandedBody(for: report)
+                } else if isLoading {
+                    loadingBody
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .torwaechterCard(cornerRadius: 12, padding: 9.5)
+        .onDisappear {
+            copyResetTask?.cancel()
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 11, alignment: .center)
+
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(headerAccent)
+
+                    Text("Local Binary Surface (Read-Only)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    if isLoading && report == nil {
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("Scanning…")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(TorwaechterTheme.subtleTint(for: colorScheme), in: Capsule())
+                    } else if let report {
+                        summaryBadge(for: report)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 6)
+
+            if let report {
+                Button {
+                    copyEsloggerCommand(report.esloggerCommand)
+                } label: {
+                    Label(
+                        copiedEslogger ? "Copied" : "Copy eslogger Command",
+                        systemImage: copiedEslogger ? "checkmark" : "doc.on.doc"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(copiedEslogger ? Color.green : Color.primary)
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .help(report.esloggerCommand)
+            }
+        }
+    }
+
+    private func summaryBadge(for report: BinarySurfaceReport) -> some View {
+        let accent: Color = switch report.kind {
+        case .machO:
+            report.hasFindings ? headerAccent : .green
+        case .script:
+            TorwaechterTheme.categoryColor("telemetry", scheme: colorScheme)
+        case .unavailable:
+            .secondary
+        }
+        return Text(report.summaryBadgeText)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(accent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(TorwaechterTheme.badgeFill(accent, scheme: colorScheme), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 0.75)
+            )
+            .lineLimit(1)
+    }
+
+    private var loadingBody: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text("Inspecting local Mach-O frameworks, imported symbols, and entitlements via otool, nm, and codesign (unprivileged)…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func expandedBody(for report: BinarySurfaceReport) -> some View {
+        switch report.kind {
+        case .script, .unavailable:
+            VStack(alignment: .leading, spacing: 6) {
+                if let note = report.note, !note.isEmpty {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                esloggerPreviewStrip(command: report.esloggerCommand)
+            }
+
+        case .machO:
+            VStack(alignment: .leading, spacing: 5.5) {
+                if !report.linkedFrameworks.isEmpty {
+                    surfaceSectionRow(label: "Frameworks") {
+                        FlowChipLayout(spacing: 4.5) {
+                            ForEach(report.linkedFrameworks, id: \.self) { framework in
+                                frameworkPill(framework)
+                            }
+                        }
+                    }
+                }
+
+                if !report.highSignalImports.isEmpty {
+                    let visibleImports = Array(report.highSignalImports.prefix(Self.maxVisibleImportPills))
+                    let overflowCount = max(0, report.highSignalImports.count - visibleImports.count)
+                    let presentCategories = report.importsByCategory.map(\.category)
+
+                    surfaceSectionRow(label: "Imports") {
+                        VStack(alignment: .leading, spacing: 3) {
+                            FlowChipLayout(spacing: 4.5) {
+                                ForEach(visibleImports) { item in
+                                    importSymbolPill(item)
+                                }
+                                if overflowCount > 0 {
+                                    Text("+\(overflowCount) more")
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            TorwaechterTheme.subtleTint(for: colorScheme),
+                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        )
+                                }
+                            }
+
+                            if !presentCategories.isEmpty {
+                                importCategoryLegend(categories: presentCategories)
+                            }
+                        }
+                    }
+                }
+
+                if !report.notableEntitlements.isEmpty {
+                    surfaceSectionRow(label: "Entitlements") {
+                        FlowChipLayout(spacing: 4.5) {
+                            ForEach(report.notableEntitlements) { entitlement in
+                                entitlementPill(entitlement)
+                            }
+                        }
+                    }
+                }
+
+                if !report.hasFindings {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                        Text("No flagged privacy frameworks, sensitive native imports, or elevated entitlements found in the main Mach-O slice.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if let note = report.note, !note.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                hopperHintFooter
+            }
+        }
+    }
+
+    private func surfaceSectionRow<Content: View>(
+        label: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label.uppercased())
+                .font(.system(size: 9.5, weight: .semibold))
+                .tracking(0.45)
+                .foregroundStyle(.secondary)
+                .frame(width: 82, alignment: .leading)
+                .padding(.top, 3)
+
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func frameworkPill(_ framework: String) -> some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: "shippingbox")
+                .font(.system(size: 8.5, weight: .semibold))
+            Text(framework)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+        }
+        .foregroundStyle(frameworkAccent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            TorwaechterTheme.badgeFill(frameworkAccent, scheme: colorScheme),
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(TorwaechterTheme.badgeStroke(frameworkAccent, scheme: colorScheme), lineWidth: 0.75)
+        )
+        .fixedSize()
+        .help("Linked Apple framework: \(framework).framework")
+    }
+
+    private func importSymbolPill(_ item: BinaryImportedSymbol) -> some View {
+        let accent = item.category.accentColor(for: colorScheme)
+        return HStack(spacing: 3.5) {
+            Image(systemName: item.category.systemImage)
+                .font(.system(size: 8.5, weight: .semibold))
+            Text(item.symbol)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+        }
+        .foregroundStyle(accent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            TorwaechterTheme.badgeFill(accent, scheme: colorScheme),
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 0.75)
+        )
+        .fixedSize()
+        .help("\(item.category.title) import: _\(item.symbol)")
+    }
+
+    private func importCategoryLegend(categories: [BinaryImportCategory]) -> some View {
+        HStack(spacing: 10) {
+            ForEach(categories) { category in
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(category.accentColor(for: colorScheme))
+                        .frame(width: 5.5, height: 5.5)
+                    Text(category.title)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func entitlementPill(_ entitlement: BinaryEntitlement) -> some View {
+        let accent = entitlement.isElevated ? elevatedEntitlementAccent : standardEntitlementAccent
+        let icon = entitlement.isElevated ? "exclamationmark.shield.fill" : "checkmark.shield"
+        let tooltip = entitlement.valueSummary.map { "\(entitlement.key) = \($0)" } ?? entitlement.key
+
+        return HStack(spacing: 3.5) {
+            Image(systemName: icon)
+                .font(.system(size: 8.5, weight: .semibold))
+            Text(entitlement.label)
+                .font(.system(size: 10.5, weight: .medium))
+        }
+        .foregroundStyle(accent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            TorwaechterTheme.badgeFill(accent, scheme: colorScheme),
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 0.75)
+        )
+        .fixedSize()
+        .help(tooltip)
+    }
+
+    private func esloggerPreviewStrip(command: String) -> some View {
+        Text(command)
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                TorwaechterTheme.subtleTint(for: colorScheme),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 0.75)
+            )
+    }
+
+    private var hopperHintFooter: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            (
+                Text("Deeper ARM64 branch/call proof: run Hopper Reverse Toolkit (")
+                    + Text("hopper_audit_privacy_imports.py").font(.system(size: 10, design: .monospaced))
+                    + Text(") on the Mach-O binary.")
+            )
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 2)
+    }
+
+    private func copyEsloggerCommand(_ command: String) {
+        ScopedLauncher.copyToPasteboard(command)
+        copiedEslogger = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            copiedEslogger = false
+        }
     }
 }

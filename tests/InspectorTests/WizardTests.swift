@@ -758,6 +758,382 @@ import Testing
     }
 }
 
+// MARK: - Local Binary Surface Inspector & eslogger Handoff Tests
+
+@Test func binarySurfaceParsesOtoolOutputDeterministically() {
+    let sampleOtool = """
+    /Applications/Example.app/Contents/MacOS/Example (architecture arm64):
+    \t/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 300.0.0, current version 3302.1.4)
+    \t/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0, current version 61123.81.1)
+    \t/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit (compatibility version 1.0.0, current version 275.0.0)
+    \t/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics (compatibility version 64.0.0, current version 1889.3.1)
+    \t/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation (compatibility version 1.0.0, current version 2.0.0)
+    \t/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration (compatibility version 1.0.0, current version 1351.81.1)
+    \t/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication (compatibility version 1.0.0, current version 1656.81.1)
+    \t/System/Library/Frameworks/CoreLocation.framework/Versions/A/CoreLocation (compatibility version 1.0.0, current version 2960.0.57)
+    \t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)
+    \t@rpath/SecurityHelper.dylib (compatibility version 1.0.0, current version 1.0.0)
+    /Applications/Example.app/Contents/MacOS/Example (architecture x86_64):
+    \t/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0, current version 61123.81.1)
+    """
+
+    let frameworks = BinarySurfaceInspector.parseOtoolOutput(sampleOtool)
+    #expect(frameworks == [
+        "Security",
+        "IOKit",
+        "CoreGraphics",
+        "AVFoundation",
+        "SystemConfiguration",
+        "LocalAuthentication",
+        "CoreLocation"
+    ])
+
+    let cleanOtool = """
+    /usr/local/bin/hello:
+    \t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)
+    """
+    #expect(BinarySurfaceInspector.parseOtoolOutput(cleanOtool).isEmpty)
+}
+
+@Test func binarySurfaceParsesNmOutputByCategory() {
+    let sampleNm = """
+    /Applications/Example.app/Contents/MacOS/Example (for architecture arm64):
+                     U _SecItemCopyMatching
+    _SecItemAdd
+    _sysctl
+    0000000000000000 U _sysctlbyname
+    _IORegistryEntryCreateCFProperty
+    _IOServiceMatching
+    _IOHIDManagerCreate
+    _CGEventTapCreate
+    _proc_listpids
+    _getenv$UNIX2003
+    _CCCrypt
+    _CC_SHA256
+    _CC_SHA256_Init
+    _printf
+    _malloc
+    _SecItemCopyMatching
+    """
+
+    let symbols = BinarySurfaceInspector.parseNmOutput(sampleNm)
+    let byCategory = Dictionary(grouping: symbols, by: \.category)
+
+    #expect(byCategory[.keychain]?.map(\.symbol) == ["SecItemAdd", "SecItemCopyMatching"])
+    #expect(byCategory[.hardwareOS]?.map(\.symbol) == [
+        "IORegistryEntryCreateCFProperty",
+        "IOServiceMatching",
+        "sysctl",
+        "sysctlbyname"
+    ])
+    #expect(byCategory[.inputHID]?.map(\.symbol) == ["CGEventTapCreate", "IOHIDManagerCreate"])
+    #expect(byCategory[.processEnv]?.map(\.symbol) == ["getenv", "proc_listpids"])
+    #expect(byCategory[.crypto]?.map(\.symbol) == ["CC_SHA256", "CC_SHA256_Init", "CCCrypt"])
+    #expect(!symbols.contains { $0.symbol == "printf" || $0.symbol == "malloc" })
+}
+
+@Test func binarySurfaceParsesEntitlementsPlistAndFiltersInactiveFlags() {
+    let sampleCodesign = """
+    Executable=/Applications/Example.app/Contents/MacOS/Example
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>keychain-access-groups</key>
+        <array>
+            <string>TEAMID1234.com.example.shared</string>
+            <string>TEAMID1234.com.example.tokens</string>
+        </array>
+        <key>com.apple.security.cs.disable-library-validation</key>
+        <true/>
+        <key>com.apple.security.device.audio-input</key>
+        <true/>
+        <key>com.apple.security.device.camera</key>
+        <false/>
+        <key>com.apple.security.network.client</key>
+        <true/>
+        <key>com.apple.security.app-sandbox</key>
+        <false/>
+        <key>com.apple.security.cs.allow-jit</key>
+        <true/>
+    </dict>
+    </plist>
+    """
+
+    let entitlements = BinarySurfaceInspector.parseEntitlementsPlist(sampleCodesign)
+    let keys = entitlements.map(\.key)
+
+    #expect(keys == [
+        "keychain-access-groups",
+        "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.device.audio-input",
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.network.client"
+    ])
+    #expect(entitlements.first(where: { $0.key == "keychain-access-groups" })?.valueSummary == "TEAMID1234.com.example.shared +1")
+    #expect(entitlements.first(where: { $0.key == "com.apple.security.cs.disable-library-validation" })?.isElevated == true)
+    #expect(entitlements.first(where: { $0.key == "com.apple.security.network.client" })?.isElevated == false)
+
+    // Invalid or empty output returns empty gracefully
+    #expect(BinarySurfaceInspector.parseEntitlementsPlist("not a plist").isEmpty)
+    #expect(BinarySurfaceInspector.parseEntitlementsPlist("").isEmpty)
+}
+
+@Test func binarySurfaceClassifiesMachOVsScriptsAndResolvesAppBundles() async throws {
+    // Mach-O 64-bit little-endian magic (0xCFFAEDFE -> bytes CF FA ED FE)
+    let machO64Header = Data([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01])
+    #expect(BinarySurfaceInspector.classifyFileHeaderBytes(machO64Header).kind == .machO)
+
+    // Universal / Fat Mach-O magic with 2 architectures
+    let fatMachOHeader = Data([0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x02])
+    #expect(BinarySurfaceInspector.classifyFileHeaderBytes(fatMachOHeader).kind == .machO)
+
+    // Shebang scripts
+    let nodeScript = BinarySurfaceInspector.classifyFileHeaderBytes(Data("#!/usr/bin/env node\nconsole.log('hi')\n".utf8))
+    #expect(nodeScript.kind == .script)
+    #expect(nodeScript.interpreterHint == "node")
+
+    let pythonScript = BinarySurfaceInspector.classifyFileHeaderBytes(Data("#!/usr/bin/env -S python3 -u\nprint(1)\n".utf8))
+    #expect(pythonScript.kind == .script)
+    #expect(pythonScript.interpreterHint == "python3")
+
+    let bashScript = BinarySurfaceInspector.classifyFileHeaderBytes(Data("#!/bin/bash\necho ok\n".utf8))
+    #expect(bashScript.kind == .script)
+    #expect(bashScript.interpreterHint == "bash")
+
+    // End-to-end script inspection on a temporary executable script (must not crash or invoke Mach-O tools)
+    let tempDir = FileManager.default.temporaryDirectory
+        .appending(path: "torwaechter-surface-test-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let scriptFile = tempDir.appending(path: "agent-cli")
+    try "#!/usr/bin/env python3\nprint('hello')\n".write(to: scriptFile, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptFile.path)
+
+    let scriptReport = await BinarySurfaceInspector.inspect(targetPath: scriptFile.path)
+    #expect(scriptReport.kind == .script)
+    #expect(scriptReport.interpreterHint == "python3")
+    #expect(scriptReport.linkedFrameworks.isEmpty)
+    #expect(scriptReport.highSignalImports.isEmpty)
+    #expect(scriptReport.notableEntitlements.isEmpty)
+    #expect(scriptReport.note?.contains("python3") == true)
+    #expect(scriptReport.esloggerCommand.contains("agent-cli"))
+
+    // Synthetic .app bundle resolution via Contents/Info.plist CFBundleExecutable
+    let fakeApp = tempDir.appending(path: "SampleTool.app")
+    let macOSDir = fakeApp.appending(path: "Contents/MacOS")
+    try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+    let plistContent = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>CFBundleExecutable</key>
+        <string>SampleBinary</string>
+        <key>CFBundleDisplayName</key>
+        <string>Sample Tool</string>
+    </dict>
+    </plist>
+    """
+    try plistContent.write(to: fakeApp.appending(path: "Contents/Info.plist"), atomically: true, encoding: .utf8)
+    let execFile = macOSDir.appending(path: "SampleBinary")
+    try "#!/bin/sh\necho hi\n".write(to: execFile, atomically: true, encoding: .utf8)
+
+    let resolvedApp = BinarySurfaceInspector.resolveExecutableTarget(forTargetPath: fakeApp.path)
+    #expect(resolvedApp.displayName == "Sample Tool")
+    #expect(resolvedApp.codesignTargetPath == fakeApp.standardizedFileURL.path)
+    #expect(resolvedApp.executablePath == execFile.resolvingSymlinksInPath().path)
+
+    // Generic Local Proxy returns nil binarySurface gracefully
+    let genericPreflight = await WizardPreflightChecker.runAsync(
+        port: 8877,
+        targetKind: .genericProxy,
+        targetPath: ""
+    )
+    #expect(genericPreflight.binarySurface == nil)
+}
+
+@Test func binarySurfaceEsloggerCommandEscapesRegexAndShellCharacters() {
+    let simpleCLI = BinarySurfaceInspector.esloggerCommand(forExecutablePath: "/Users/dev/.local/bin/claude")
+    #expect(simpleCLI == "sudo eslogger exec open iokit_open get_task | jq -c 'select(.process.executable.path | test(\"claude\"; \"i\"))'")
+
+    let appBundle = BinarySurfaceInspector.esloggerCommand(forExecutablePath: "/Applications/Claude.app")
+    #expect(appBundle == "sudo eslogger exec open iokit_open get_task | jq -c 'select(.process.executable.path | test(\"Claude\"; \"i\"))'")
+
+    // Tricky name with regex metacharacters, double quotes, single quote, and newline
+    let tricky = BinarySurfaceInspector.esloggerCommand(forExecutablePath: "/tmp/my'app (v1.2)+[test]\"x\nrm -rf /")
+    #expect(!tricky.contains("\n"))
+    #expect(!tricky.contains("\r"))
+    #expect(tricky.hasPrefix("sudo eslogger exec open iokit_open get_task | jq -c 'select(.process.executable.path | test(\""))
+    #expect(tricky.hasSuffix("\"; \"i\"))'"))
+    // Single quote must be safely escaped for POSIX single-quoted shell strings
+    #expect(tricky.contains("my'\\''app"))
+    // Regex metacharacters must be double-escaped inside jq string literal
+    #expect(tricky.contains("\\\\(v1\\\\.2\\\\)\\\\+\\\\[test\\\\]"))
+    // Double quote must be escaped for jq string literal
+    #expect(tricky.contains("\\\"x"))
+}
+
+@MainActor @Test func wizardStep2BinarySurfaceRendersInLightAndDarkModes() throws {
+    _ = NSApplication.shared
+
+    let screenshotDir = ProcessInfo.processInfo.environment["TORWAECHTER_WIZARD_SCREENSHOT_DIR"]
+    let tempDir = FileManager.default.temporaryDirectory
+        .appending(path: "torwaechter-wiz-surface-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let populatedSurface = BinarySurfaceReport(
+        targetPath: "/Users/developer/.local/bin/claude",
+        executablePath: "/Users/developer/.local/bin/claude",
+        targetDisplayName: "claude",
+        kind: .machO,
+        interpreterHint: nil,
+        linkedFrameworks: ["Security", "IOKit", "CoreGraphics", "SystemConfiguration"],
+        highSignalImports: [
+            BinaryImportedSymbol(symbol: "SecItemCopyMatching", category: .keychain),
+            BinaryImportedSymbol(symbol: "SecItemAdd", category: .keychain),
+            BinaryImportedSymbol(symbol: "sysctlbyname", category: .hardwareOS),
+            BinaryImportedSymbol(symbol: "IORegistryEntryCreateCFProperty", category: .hardwareOS),
+            BinaryImportedSymbol(symbol: "CGEventTapCreate", category: .inputHID),
+            BinaryImportedSymbol(symbol: "proc_listpids", category: .processEnv),
+            BinaryImportedSymbol(symbol: "getenv", category: .processEnv),
+            BinaryImportedSymbol(symbol: "CC_SHA256", category: .crypto)
+        ],
+        notableEntitlements: [
+            BinaryEntitlement(
+                key: "keychain-access-groups",
+                label: "Keychain Groups",
+                valueSummary: "TEAM123.com.anthropic.claude",
+                isElevated: true
+            ),
+            BinaryEntitlement(
+                key: "com.apple.security.cs.disable-library-validation",
+                label: "Disable Library Validation",
+                valueSummary: "true",
+                isElevated: true
+            ),
+            BinaryEntitlement(
+                key: "com.apple.security.network.client",
+                label: "Network Client",
+                valueSummary: "true",
+                isElevated: false
+            )
+        ],
+        esloggerCommand: BinarySurfaceInspector.esloggerCommand(forExecutablePath: "/Users/developer/.local/bin/claude"),
+        note: nil
+    )
+
+    let preflightWithSurface = WizardPreflightReport(
+        claudeCLIPath: "/Users/developer/.local/bin/claude",
+        claudeAppPath: "/Applications/Claude.app",
+        isClaudeAppRunning: false,
+        checkedPort: 8877,
+        isPortAvailable: true,
+        suggestedPort: 8877,
+        isITermInstalled: true,
+        isTerminalAppInstalled: true,
+        hasEmbeddedNetworkExtension: false,
+        binarySurface: populatedSurface,
+        checkedAt: Date()
+    )
+
+    let cliInspection = TargetInspectionResult(
+        runtimeKind: .cli,
+        exists: true,
+        resolvedPath: "/Users/developer/.local/bin/claude",
+        bundleIdentifier: nil,
+        displayName: "claude",
+        isCurrentlyRunning: false,
+        suggestedElectronProxyFlag: false,
+        suggestedCertMode: .ca,
+        summaryNote: "Found CLI executable at /Users/developer/.local/bin/claude. Uses scoped HTTP_PROXY / HTTPS_PROXY and Session CA (--ca-out)."
+    )
+
+    let scriptSurface = BinarySurfaceReport(
+        targetPath: "/usr/local/bin/my-agent.py",
+        executablePath: "/usr/local/bin/my-agent.py",
+        targetDisplayName: "my-agent.py",
+        kind: .script,
+        interpreterHint: "python3",
+        linkedFrameworks: [],
+        highSignalImports: [],
+        notableEntitlements: [],
+        esloggerCommand: BinarySurfaceInspector.esloggerCommand(forExecutablePath: "/usr/local/bin/my-agent.py"),
+        note: "Detected interpreted script (python3) rather than a native Mach-O binary. Static otool/nm import scanning does not apply; use eslogger for live OS events or inspect native .node/.dylib addons directly."
+    )
+
+    let preflightWithScript = preflightWithSurface.withBinarySurface(scriptSurface)
+
+    let modes: [(name: String, appearance: NSAppearance.Name, mode: AppearanceMode)] = [
+        ("light", .aqua, .light),
+        ("dark", .darkAqua, .dark)
+    ]
+
+    for (modeName, appearanceName, appearanceMode) in modes {
+        let store = AppProfileStore(fileURL: tempDir.appending(path: "profiles-surface-\(modeName).json"))
+
+        // Step 2 with populated Mach-O Binary Surface card (Light & Dark)
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .preflight,
+                initialTargetSelection: .starterTemplate(.claudeCodeAudit),
+                initialPreflightReport: preflightWithSurface,
+                initialTargetInspection: cliInspection,
+                autoStartOnStep5: false
+            )
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: screenshotDir.map { "\($0)/wizard-step2-binary-surface-\(modeName).png" }
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+
+        // Step 2 with script fallback card (Light & Dark)
+        do {
+            let model = Recorder(profileStore: store)
+            model.appearance = appearanceMode
+            let view = AppSetupWizardSheet(
+                model: model,
+                isPresented: .constant(true),
+                initialStep: .preflight,
+                initialTargetSelection: .general(.cliCommand),
+                initialTargetPath: "/usr/local/bin/my-agent.py",
+                initialPreflightReport: preflightWithScript,
+                initialTargetInspection: TargetInspectionResult(
+                    runtimeKind: .cli,
+                    exists: true,
+                    resolvedPath: "/usr/local/bin/my-agent.py",
+                    bundleIdentifier: nil,
+                    displayName: "my-agent.py",
+                    isCurrentlyRunning: false,
+                    suggestedElectronProxyFlag: false,
+                    suggestedCertMode: .ca,
+                    summaryNote: "Found CLI executable at /usr/local/bin/my-agent.py."
+                ),
+                autoStartOnStep5: false
+            )
+            let size = try renderOffscreen(
+                view: view,
+                appearanceName: appearanceName,
+                width: 760,
+                height: 620,
+                saveTo: nil
+            )
+            #expect(size.width >= 740)
+            #expect(size.height >= 580)
+        }
+    }
+}
+
 @MainActor
 private func renderOffscreen<V: View>(
     view: V,
