@@ -88,10 +88,16 @@ private struct TimelineSegment: Identifiable {
 struct VisualizeView: View {
     @ObservedObject var model: Recorder
     @Environment(\.colorScheme) private var colorScheme
+    var onLaunchWizard: (() -> Void)? = nil
     var onStartRecording: (() -> Void)? = nil
 
-    init(model: Recorder, onStartRecording: (() -> Void)? = nil) {
+    init(
+        model: Recorder,
+        onLaunchWizard: (() -> Void)? = nil,
+        onStartRecording: (() -> Void)? = nil
+    ) {
         self.model = model
+        self.onLaunchWizard = onLaunchWizard
         self.onStartRecording = onStartRecording
     }
 
@@ -233,13 +239,21 @@ struct VisualizeView: View {
                 VStack(spacing: 18) {
                     Spacer(minLength: 0)
                     ContentUnavailableView {
-                        Label("No recorded traffic yet", systemImage: "chart.bar.xaxis")
+                        Label("Idle · Nothing is being recorded yet", systemImage: "chart.bar.xaxis")
                     } description: {
-                        Text("Start a scoped recording session for Claude for Mac, Claude Code, or a custom app to visualize outgoing vs incoming data.")
+                        Text("Choose a saved App Profile or set up any macOS app, CLI tool, or local proxy to visualize outgoing vs incoming traffic.")
                     } actions: {
-                        if let onStartRecording {
-                            Button("Record Local Session…", action: onStartRecording)
+                        if let onLaunchWizard {
+                            Button("Set Up New App…", systemImage: "wand.and.stars", action: onLaunchWizard)
                                 .buttonStyle(.borderedProminent)
+                        }
+                        if let onStartRecording {
+                            if onLaunchWizard != nil {
+                                Button("Record Local Session…", systemImage: "record.circle", action: onStartRecording)
+                            } else {
+                                Button("Record Local Session…", systemImage: "record.circle", action: onStartRecording)
+                                    .buttonStyle(.borderedProminent)
+                            }
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -279,12 +293,23 @@ struct VisualizeView: View {
                         totalHostCount: stats.hosts.count,
                         segments: hostFlowSegments,
                         activeFilter: model.filter,
+                        savedProfiles: model.savedProfiles,
+                        activeProfile: model.activeProfile,
                         onSelectHost: { host in
                             model.applyHostFilter(host)
                         },
                         onClearHostFilter: {
                             model.filter = ""
                             Task { await model.reload(force: true) }
+                        },
+                        onAddHostToProfile: { host, profile in
+                            guard let normalized = AppProfile.normalizeHost(host) else { return }
+                            _ = model.addHost(normalized, toProfileID: profile.id)
+                            if model.running {
+                                model.message = "Added \(normalized) to “\(profile.name)” — restart recording for TLS inspection to take effect"
+                            } else {
+                                model.message = "Added \(normalized) to “\(profile.name)” — takes effect on next recording"
+                            }
                         }
                     )
 
@@ -781,8 +806,11 @@ private struct HostFlowCard: View {
     let totalHostCount: Int
     let segments: [HostFlowSegment]
     let activeFilter: String
+    let savedProfiles: [AppProfile]
+    let activeProfile: AppProfile?
     let onSelectHost: (String) -> Void
     let onClearHostFilter: () -> Void
+    let onAddHostToProfile: (String, AppProfile) -> Void
 
     private var filteredHost: String? {
         let trimmed = activeFilter.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -914,7 +942,12 @@ private struct HostFlowCard: View {
                             HostFlowRow(
                                 host: h,
                                 isSelected: isSelected,
-                                onSelect: { onSelectHost(h.host) }
+                                savedProfiles: savedProfiles,
+                                activeProfile: activeProfile,
+                                onSelect: { onSelectHost(h.host) },
+                                onAddHostToProfile: { profile in
+                                    onAddHostToProfile(h.host, profile)
+                                }
                             )
                         }
                     }
@@ -929,7 +962,10 @@ private struct HostFlowRow: View {
     @Environment(\.colorScheme) private var colorScheme
     let host: HostStat
     let isSelected: Bool
+    let savedProfiles: [AppProfile]
+    let activeProfile: AppProfile?
     let onSelect: () -> Void
+    let onAddHostToProfile: (AppProfile) -> Void
 
     @State private var isHovered = false
 
@@ -996,7 +1032,44 @@ private struct HostFlowRow: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("Click to filter to \(host.host). Click again to clear.")
+        .help("Click to filter to \(host.host). Click again to clear; right-click to add to a saved profile.")
+        .contextMenu {
+            Button(
+                isSelected ? "Clear Host Filter" : "Filter by \(host.host)",
+                systemImage: "line.3.horizontal.decrease.circle"
+            ) {
+                onSelect()
+            }
+            if !savedProfiles.isEmpty {
+                Divider()
+                if let active = activeProfile {
+                    Button("Inspect \(host.host) in “\(active.name)”", systemImage: "plus.circle") {
+                        onAddHostToProfile(active)
+                    }
+                    if savedProfiles.count > 1 {
+                        Menu("Add Host to Profile", systemImage: "folder.badge.plus") {
+                            ForEach(savedProfiles) { profile in
+                                Button {
+                                    onAddHostToProfile(profile)
+                                } label: {
+                                    Label(profile.name, systemImage: profile.targetKind.systemImage)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Menu("Add Host to Profile", systemImage: "folder.badge.plus") {
+                        ForEach(savedProfiles) { profile in
+                            Button {
+                                onAddHostToProfile(profile)
+                            } label: {
+                                Label(profile.name, systemImage: profile.targetKind.systemImage)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
