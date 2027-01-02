@@ -193,7 +193,9 @@ import Security
 
 struct MonitoringView: View {
     @ObservedObject var monitor: Monitor
+    var onOpenTraffic: (() -> Void)? = nil
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
 
     private var available: Bool {
         FileManager.default.fileExists(
@@ -214,12 +216,31 @@ struct MonitoringView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text("Connection monitor")
+                HStack(spacing: 8) {
+                    Text("Connection Monitor")
                         .font(.title2.bold())
+                    let statusAccent: Color = monitor.isActive
+                        ? TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
+                        : (available ? .secondary : TorwaechterTheme.methodColor("GET", scheme: colorScheme))
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusAccent)
+                            .frame(width: 6, height: 6)
+                        Text(monitor.isActive ? "Active" : (available ? "Standby" : "Metadata Extension"))
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    }
+                    .foregroundStyle(statusAccent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(TorwaechterTheme.badgeFill(statusAccent, scheme: colorScheme), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(TorwaechterTheme.badgeStroke(statusAccent, scheme: colorScheme), lineWidth: 0.75)
+                    )
+
                     HelpPopoverButton(
                         title: "Connection Monitor vs. Explicit Proxy",
-                        message: "Connection Monitor uses an optional macOS Network Extension to passively observe new outbound connections in memory for signed apps you choose — without decrypting payloads. For full HTTP/HTTPS payload inspection, use Record in the Traffic window.",
+                        message: "Connection Monitor uses an optional macOS Network Extension to passively observe new outbound connections in memory for signed apps you choose — without decrypting payloads. For full HTTP/HTTPS payload inspection, use Record in the Traffic workspace.",
                         tip: "Requires a developer-signed build with a provisioned System Extension. Reselect apps after updates because code signatures change."
                     )
                 }
@@ -229,32 +250,37 @@ struct MonitoringView: View {
             }
 
             if !available {
+                let infoBlue = TorwaechterTheme.methodColor("GET", scheme: colorScheme)
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: "info.circle.fill")
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(infoBlue)
                         .font(.title3)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Network Extension not provisioned in this local build")
                             .font(.subheadline.weight(.semibold))
-                        Text("Use Record in the Traffic window for explicit loopback proxy inspection.")
+                        Text("Use Record in the Traffic workspace for explicit loopback proxy inspection.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Open Traffic Window") {
-                        openWindow(id: "traffic")
-                        NSApp.activate(ignoringOtherApps: true)
+                    Button(onOpenTraffic != nil ? "Switch to Traffic" : "Open Traffic Window") {
+                        if let onOpenTraffic {
+                            onOpenTraffic()
+                        } else {
+                            openWindow(id: "traffic")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .help("Switch to the Traffic window to record with the explicit loopback proxy")
+                    .help("Switch to Traffic to record with the explicit loopback proxy")
                 }
-                .torwaechterCard(tint: .blue, cornerRadius: 12, padding: 12)
+                .torwaechterCard(tint: infoBlue, cornerRadius: 12, padding: 13)
             }
 
             VStack(alignment: .leading, spacing: 10) {
                 // Step 1: Install Extension
-                monitorStepCard(number: 1, title: "Install Extension") {
+                monitorStepCard(number: 1, title: "Install Extension", systemImage: "puzzlepiece.extension") {
                     HStack(spacing: 8) {
                         Button("Activate extension") { monitor.activate() }
                             .help("Install or enable Torwächter's Network Extension (may require approval in System Settings)")
@@ -264,7 +290,12 @@ struct MonitoringView: View {
                 }
 
                 // Step 2: Select Signed Apps
-                monitorStepCard(number: 2, title: "Select Signed Apps") {
+                monitorStepCard(
+                    number: 2,
+                    title: "Select Signed Apps",
+                    systemImage: "checkmark.seal",
+                    count: monitor.scopes.isEmpty ? nil : monitor.scopes.count
+                ) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Button("Select apps…") { monitor.select() }
@@ -296,7 +327,11 @@ struct MonitoringView: View {
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    .background(TorwaechterTheme.badgeFill(.accentColor, scheme: colorScheme), in: Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(TorwaechterTheme.badgeStroke(.accentColor, scheme: colorScheme), lineWidth: 0.75)
+                                    )
                                     .foregroundStyle(Color.accentColor)
                                 }
                             }
@@ -305,7 +340,7 @@ struct MonitoringView: View {
                 }
 
                 // Step 3: Monitor Connections
-                monitorStepCard(number: 3, title: "Monitor Connections") {
+                monitorStepCard(number: 3, title: "Monitor Connections", systemImage: "shield.lefthalf.filled") {
                     HStack(spacing: 8) {
                         Button("Start") { Task { await monitor.configure(remove: false) } }
                             .buttonStyle(.borderedProminent)
@@ -321,23 +356,29 @@ struct MonitoringView: View {
             }
             .disabled(!available)
 
+            ProSectionHeader(title: "Observed Connection Output", systemImage: "waveform.path.ecg")
+
             ScrollView([.vertical, .horizontal]) {
                 Text(monitor.info)
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(SyntaxPalette.forScheme(colorScheme).consoleDefaultFg)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                    .padding(12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(
+                TorwaechterTheme.consoleBackground(for: colorScheme),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                    .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 1)
             )
         }
-        .padding()
-        .frame(minWidth: 640, minHeight: 480)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(18)
+        .frame(minWidth: 520, minHeight: 460)
+        .background(TorwaechterTheme.canvasBackground(for: colorScheme))
         .task {
             if available {
                 await monitor.syncStatus()
@@ -349,18 +390,19 @@ struct MonitoringView: View {
     private func monitorStepCard<Content: View>(
         number: Int,
         title: String,
+        systemImage: String,
+        count: Int? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 TorwaechterStepBadge(number: number)
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
+                ProSectionHeader(title: title, systemImage: systemImage, count: count, tint: .accentColor)
             }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .torwaechterCard(cornerRadius: 12, padding: 12)
+        .torwaechterCard(cornerRadius: 12, padding: 13)
     }
 }
 

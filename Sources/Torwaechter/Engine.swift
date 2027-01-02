@@ -7,16 +7,24 @@ enum ViewMode: String, CaseIterable, Sendable, Identifiable {
     case visualize
     case exchanges
     case compare
+    case reports
+    case monitor
     case terminal
+
+    static var sidebarDestinations: [ViewMode] {
+        [.visualize, .exchanges, .compare, .reports, .monitor]
+    }
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .visualize: "Visualize"
-        case .exchanges: "Exchanges"
+        case .visualize: "Overview"
+        case .exchanges: "Traffic"
         case .compare: "Compare"
-        case .terminal: "Terminal"
+        case .reports: "Audit & Export"
+        case .monitor: "Connection Monitor"
+        case .terminal: "Console"
         }
     }
 
@@ -25,7 +33,16 @@ enum ViewMode: String, CaseIterable, Sendable, Identifiable {
         case .visualize: "chart.bar.xaxis"
         case .exchanges: "list.bullet.rectangle"
         case .compare: "arrow.left.arrow.right"
+        case .reports: "doc.text.magnifyingglass"
+        case .monitor: "shield.lefthalf.filled"
         case .terminal: "terminal"
+        }
+    }
+
+    var isTrafficDestination: Bool {
+        switch self {
+        case .visualize, .exchanges, .compare: true
+        case .reports, .monitor, .terminal: false
         }
     }
 }

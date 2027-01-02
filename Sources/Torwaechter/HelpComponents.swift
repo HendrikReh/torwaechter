@@ -12,26 +12,26 @@ struct TorwaechterCardModifier: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .padding(padding)
-            .background(Color(nsColor: .controlBackgroundColor), in: shape)
+            .background(TorwaechterTheme.cardBackground(for: colorScheme), in: shape)
             .overlay {
                 if let tint {
                     shape
-                        .fill(tint.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                        .fill(tint.opacity(colorScheme == .dark ? 0.10 : 0.05))
                         .allowsHitTesting(false)
                 }
             }
             .overlay {
                 shape
                     .strokeBorder(
-                        tint?.opacity(colorScheme == .dark ? 0.35 : 0.28)
-                            ?? Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08),
+                        tint?.opacity(colorScheme == .dark ? 0.36 : 0.28)
+                            ?? TorwaechterTheme.hairline(for: colorScheme),
                         lineWidth: 1
                     )
                     .allowsHitTesting(false)
             }
             .shadow(
-                color: colorScheme == .light ? Color.black.opacity(0.045) : .clear,
-                radius: 4,
+                color: colorScheme == .light ? Color.black.opacity(0.04) : .clear,
+                radius: 3,
                 x: 0,
                 y: 1
             )
@@ -50,6 +50,7 @@ extension View {
 
 /// Numbered circular step badge for guided multi-step workflows (Monitor, Reports, Onboarding).
 struct TorwaechterStepBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let number: Int
     var accent: Color = .accentColor
 
@@ -58,36 +59,31 @@ struct TorwaechterStepBadge: View {
             .font(.caption.bold().monospacedDigit())
             .foregroundStyle(accent)
             .frame(width: 22, height: 22)
-            .background(accent.opacity(0.15), in: Circle())
-            .overlay(Circle().strokeBorder(accent.opacity(0.32), lineWidth: 1))
+            .background(TorwaechterTheme.badgeFill(accent, scheme: colorScheme), in: Circle())
+            .overlay(Circle().strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 1))
     }
 }
 
 /// Semantic HTTP method pill used consistently across Exchanges, Detail Inspector, and Compare views.
 struct HTTPMethodBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let method: String
 
-    private var accent: Color {
-        switch method.uppercased() {
-        case "GET": .blue
-        case "POST": .green
-        case "PUT", "PATCH": .orange
-        case "DELETE": .red
-        case "CONNECT": .purple
-        default: .secondary
-        }
-    }
-
     var body: some View {
-        Text(method.uppercased())
+        let normalized = method.uppercased()
+        let accent = TorwaechterTheme.methodColor(normalized, scheme: colorScheme)
+        Text(normalized)
             .font(.system(.caption2, design: .monospaced).weight(.semibold))
             .foregroundStyle(accent)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .background(
+                TorwaechterTheme.badgeFill(accent, scheme: colorScheme),
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(accent.opacity(0.25), lineWidth: 0.75)
+                    .strokeBorder(TorwaechterTheme.badgeStroke(accent, scheme: colorScheme), lineWidth: 0.75)
             )
             .fixedSize()
     }
@@ -95,21 +91,22 @@ struct HTTPMethodBadge: View {
 
 /// Compact brand header for the sidebar showing the Torwächter emblem and live recording state.
 struct TorwaechterSidebarHeader: View {
+    @Environment(\.colorScheme) private var colorScheme
     let running: Bool
 
     var body: some View {
         HStack(spacing: 10) {
-            TorwaechterLogoMark(size: 26)
-            VStack(alignment: .leading, spacing: 1) {
+            TorwaechterLogoMark(size: 28)
+            VStack(alignment: .leading, spacing: 1.5) {
                 Text("Torwächter")
                     .font(.subheadline.weight(.semibold))
                 HStack(spacing: 5) {
                     Circle()
                         .fill(running ? Color.red : Color.secondary.opacity(0.55))
                         .frame(width: 6, height: 6)
-                    Text(running ? "Recording" : "Idle")
+                    Text(running ? "Recording · Loopback" : "Ready · Loopback")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(running ? .red : .secondary)
+                        .foregroundStyle(running ? Color.red : Color.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -123,6 +120,7 @@ struct TorwaechterSidebarHeader: View {
 
 /// Compact `?` help button that opens a clean, native popover explaining a concept, metric, or setting.
 struct HelpPopoverButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let message: String
     var tip: String? = nil
@@ -141,7 +139,7 @@ struct HelpPopoverButton: View {
                 .frame(width: 18, height: 18)
                 .background(
                     Circle()
-                        .fill(isHovered || isPresented ? Color.accentColor.opacity(0.12) : .clear)
+                        .fill(isHovered || isPresented ? TorwaechterTheme.badgeFill(.accentColor, scheme: colorScheme) : .clear)
                 )
                 .contentShape(Circle())
         }
@@ -179,7 +177,14 @@ struct HelpPopoverButton: View {
                     }
                     .padding(9)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(
+                        TorwaechterTheme.subtleTint(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(TorwaechterTheme.hairline(for: colorScheme), lineWidth: 0.75)
+                    )
                 }
             }
             .padding(14)
