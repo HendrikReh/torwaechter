@@ -164,6 +164,57 @@ enum ScopedLauncher {
         pb.setString(command, forType: .string)
     }
 
+    /// Checks whether iTerm2 is installed in standard Applications directories or registered with LaunchServices.
+    static func isITermInstalled() -> Bool {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let paths = [
+            "/Applications/iTerm.app",
+            "\(home)/Applications/iTerm.app"
+        ]
+        for path in paths {
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
+                return true
+            }
+        }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.googlecode.iterm2") != nil
+    }
+
+    /// Explicitly opens a new iTerm2 window with the scoped command ONLY when invoked by the user clicking the button.
+    static func openScopedITerm(command: String) async -> String? {
+        await Task.detached(priority: .userInitiated) {
+            let script = """
+            on run argv
+                tell application "iTerm"
+                    activate
+                    create window with default profile
+                    tell current session of current window
+                        write text (item 1 of argv)
+                    end tell
+                end tell
+            end run
+            """
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", script, "--", command]
+            let pipe = Pipe()
+            process.standardError = pipe
+            do {
+                try process.run()
+                let errData = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    let err = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return err.isEmpty ? "Could not open iTerm2." : err
+                }
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }.value
+    }
+
     /// Explicitly opens macOS Terminal.app with the scoped command ONLY when invoked by the user clicking the button.
     static func openScopedTerminal(command: String) async -> String? {
         await Task.detached(priority: .userInitiated) {
