@@ -576,12 +576,12 @@ struct MonitoringView: View {
     @ViewBuilder
     private func extensionStatusPill(_ state: InstalledExtensionState) -> some View {
         let tint: Color = switch state {
-        case .active(_, true):
-            TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
-        case .active(_, false), .awaitingApproval:
+        case .active(_, let upToDate):
+            upToDate == false
+                ? TorwaechterTheme.methodColor("PUT", scheme: colorScheme)
+                : TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
+        case .awaitingApproval:
             TorwaechterTheme.methodColor("PUT", scheme: colorScheme)
-        case .active(_, nil):
-            TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
         case .notInstalled, .unknown:
             .secondary
         }
