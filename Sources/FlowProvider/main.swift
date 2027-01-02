@@ -1,7 +1,7 @@
 import Foundation
 import FlowPolicy
 import Network
-import NetworkExtension
+@preconcurrency import NetworkExtension
 
 // The provider observes new connection starts only. Returning false lets macOS route them directly.
 final class FlowProvider: NETransparentProxyProvider, NEAppProxyUDPFlowHandling, @unchecked Sendable {
@@ -11,7 +11,7 @@ final class FlowProvider: NETransparentProxyProvider, NEAppProxyUDPFlowHandling,
     private var counts = FlowCoverageCounts()
     private var overflow = 0
 
-    override func startProxy(options: [String: Any]? = nil, completionHandler: @escaping @Sendable (Error?) -> Void) {
+    override func startProxy(options: [String: Any]? = nil, completionHandler: @escaping (Error?) -> Void) {
         guard let proto = protocolConfiguration as? NETunnelProviderProtocol,
               let data = proto.providerConfiguration?["scope"] as? Data,
               let values = try? JSONDecoder().decode([Scope].self, from: data), !values.isEmpty else {
@@ -35,7 +35,8 @@ final class FlowProvider: NETransparentProxyProvider, NEAppProxyUDPFlowHandling,
                 direction: .outbound
             )
         ]
-        setTunnelNetworkSettings(rules, completionHandler: completionHandler)
+        nonisolated(unsafe) let finish = completionHandler
+        setTunnelNetworkSettings(rules) { finish($0) }
     }
 
     private func describeEndpoint(_ endpoint: NWEndpoint) -> (description: String, port: UInt16?) {
