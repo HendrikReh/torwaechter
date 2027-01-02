@@ -2,6 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=15.0 CARGO_TARGET_DIR="$PWD/target"
+
+release_env="${RELEASE_ENV_FILE:-$HOME/.config/torwaechter/release.env}"
+if [[ "${WITH_EXTENSION:-}" != "0" && -f "$release_env" ]]; then
+    set -a
+    # shellcheck source=/dev/null
+    source "$release_env"
+    set +a
+    : "${WITH_EXTENSION:=1}"
+fi
+
 cargo build --release --locked
 swift build -c release
 mkdir -p target/dist
@@ -32,7 +42,7 @@ fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 zip="$staging/Torwaechter-$(uname -m).zip"
 ditto -c -k --keepParent "$APP" "$zip"
-if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+if [[ "${SKIP_NOTARY:-0}" != 1 && -n "${NOTARY_PROFILE:-}" ]]; then
     xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$APP"
     xcrun stapler validate "$APP"

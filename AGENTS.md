@@ -31,12 +31,11 @@ swift test
 python3 tests/record.py
 python3 tests/reports.py
 
-# Local ad-hoc signed app bundle and ZIP under target/dist/
+# App bundle and ZIP under target/dist/
+# Auto-loads ~/.config/torwaechter/release.env and embeds the Network Extension (+ notarizes) when present;
+# falls back to ad-hoc signing otherwise. Opt-outs: WITH_EXTENSION=0 (ad-hoc), SKIP_NOTARY=1 (signed, skip notary).
+# First-time signing setup: scripts/setup-signing-wizard.sh
 scripts/package-local.sh
-
-# Signed, notarized app bundle with embedded Network Extension (reads ~/.config/torwaechter/release.env)
-# First-time setup: scripts/setup-signing-wizard.sh
-set -a && source ~/.config/torwaechter/release.env && set +a && WITH_EXTENSION=1 scripts/package-local.sh
 ```
 
 ## Non-Interactive Shell Commands
