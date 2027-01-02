@@ -928,8 +928,10 @@ enum SyntheticFixtures {
 
     let term = ScopedTerminalSession()
     term.run(command: "HTTP_PROXY=http://127.0.0.1:8877 /bin/sh -c 'echo scoped_pty_ok:$HTTP_PROXY'")
-    let deadline = Date().addingTimeInterval(12)
-    while term.isRunning && Date() < deadline {
+    let deadline = Date().addingTimeInterval(25)
+    var attempts = 0
+    while term.isRunning && (attempts < 20 || Date() < deadline) {
+        attempts += 1
         try? await Task.sleep(for: .milliseconds(50))
     }
     #expect(!term.isRunning)

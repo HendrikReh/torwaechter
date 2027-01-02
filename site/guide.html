@@ -69,11 +69,11 @@
 
       <section id="install">
         <h2>Download or build on macOS</h2>
-        <p>For Apple Silicon macOS 15+, download the signed and notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest"><code>Torwaechter-v0.2.0-macos-arm64.zip</code></a> and <code>SHA256SUMS</code>, verify the checksum and Apple notarization, and move <code>Torwaechter.app</code> into <code>/Applications/</code>:</p>
+        <p>For Apple Silicon macOS 15+, download the signed and notarized <a href="https://github.com/HendrikReh/torwaechter/releases/latest"><code>Torwaechter-v0.3.0-macos-arm64.zip</code></a> and <code>SHA256SUMS</code>, verify the checksum and Apple notarization, and move <code>Torwaechter.app</code> into <code>/Applications/</code>:</p>
         <div class="terminal">
           <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
           <pre><code>shasum -a 256 -c SHA256SUMS --ignore-missing
-ditto -x -k Torwaechter-v0.2.0-macos-arm64.zip /tmp/torwaechter-unpack
+ditto -x -k Torwaechter-v0.3.0-macos-arm64.zip /tmp/torwaechter-unpack
 codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
 spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app</code></pre>
         </div>
@@ -211,20 +211,27 @@ torwaechter --db "$HOME/torwaechter.db" plugin analyzer.wasm --session ID</code>
       </section>
 
       <section id="storage">
-        <h2>Encryption &amp; retention</h2>
-        <p>SQLCipher encrypts the local database using a random key stored in macOS Keychain per absolute path. For isolated automation without Keychain entries, provide <code>TORWAECHTER_PASSPHRASE</code> before creating the store. Bodies larger than 16 KiB are stored in separate AES-GCM envelopes. Retention defaults to 30 days (<code>--days</code>) or 10,000 MB (<code>--quota-mb</code>). Permanently delete any session with <code>torwaechter delete SESSION_ID</code>.</p>
+        <h2>Encryption, sessions &amp; retention</h2>
+        <p>SQLCipher encrypts the local database (including friendly session labels in <code>session_meta</code>) using a random key stored in macOS Keychain per absolute path. For isolated automation without Keychain entries, provide <code>TORWAECHTER_PASSPHRASE</code> before creating the store. Bodies larger than 16 KiB are stored in separate AES-GCM envelopes. Retention defaults to 30 days (<code>--days</code>) or 10,000 MB (<code>--quota-mb</code>). Saved App Profiles live in <code>~/Library/Application Support/Torwaechter/profiles.json</code> (<code>0600</code> permissions).</p>
+        <div class="terminal">
+          <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+          <pre><code>torwaechter --db "$HOME/torwaechter.db" sessions
+torwaechter --db "$HOME/torwaechter.db" rename SESSION_ID "Baseline Run"
+torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID</code></pre>
+        </div>
       </section>
 
       <section id="inspector">
-        <h2>Native inspector &amp; optional connection monitor</h2>
-        <p>Open <code>/Applications/Torwaechter.app</code> (or run <code>swift run Torwaechter</code> from source). The main window includes 16 interactive <code>?</code> help popovers, tooltips, a toolbar Light/Dark theme toggle, an <strong>About Torwächter</strong> diagnostic dialog, and four coordinated modes:</p>
+        <h2>Native inspector, App Profiles &amp; connection monitor</h2>
+        <p>Open <code>/Applications/Torwaechter.app</code> (or run <code>swift run Torwaechter</code> from source). Torwächter launches cleanly into a neutral, non-app-fixated single-window macOS Pro workspace with calibrated Light &amp; Dark themes:</p>
         <ul>
-          <li><strong>Visualize:</strong> Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel), mirrored bidirectional timeline with clickable finding and error markers, live in-flight pill, 24-hour session certificate expiry warning banner, and a privilege-free <code>libproc</code> <strong>Bypass alert</strong>.</li>
-          <li><strong>Exchanges:</strong> Filterable table (with HTTP method badges, <strong>Freeze feed / Resume feed</strong>, and saved filter management) paired with a 3-tab detail inspector (<strong>What Left</strong> with collapsible 78-field Sift fingerprinting baseline grid, <strong>Connection &amp; Trust</strong> with highlighted failure evidence, and <strong>Raw JSON</strong>).</li>
-          <li><strong>Compare:</strong> Side-by-side session delta cards, <code>A ↔ B</code> swap button, clickable newly contacted host filters, host delta chart, and route-grouped field-stability badges.</li>
-          <li><strong>Terminal (Scoped Console) &amp; Record Setup (⌘R):</strong> Presets defaulting to <strong>Claude for Mac</strong> (<code>--leaf-out</code> + <code>--tunnel-without-user-agent</code>), plus <strong>Claude Code (CLI)</strong> (<code>--ca-out</code>) and custom apps, launching directly in the built-in PTY console tab or split drawer.</li>
+          <li><strong>App Profiles &amp; Universal 5-Step Setup Wizard:</strong> Click <strong>Set Up New App…</strong> (or <strong>Setup Wizard</strong> in the toolbar) to configure any <strong>macOS Application (<code>.app</code>)</strong>, <strong>CLI Tool or Command</strong>, or <strong>Generic Local Proxy</strong> — or pick an optional <strong>Starter Template</strong> (<strong>Claude Code CLI — Complete Privacy Audit</strong>, <strong>Claude Code CLI — Quick API</strong> via <code>--reverse-upstream</code>, or <strong>Claude for Mac</strong>). Read-only preflight detects Electron/Chromium apps &amp; running state, CLI paths, port availability, and <code>iTerm2</code> / <code>Terminal.app</code>; custom targets default to <strong>Safe Discovery Mode</strong> (zero certs). Saved profiles appear in the sidebar <strong>Profiles</strong> section (safe click to edit, inline <code>▶</code> to record) and in the Menu Bar <strong>Record Profile</strong> submenu.</li>
+          <li><strong>Overview:</strong> Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, right-click <strong>Add Host to Profile</strong>), mirrored bidirectional timeline with clickable finding and error markers, live in-flight pill, 24-hour cert expiry warning, and privilege-free <code>libproc</code> <strong>Bypass alert</strong>.</li>
+          <li><strong>Traffic &amp; 4-Tab Syntax-Highlighted Inspector:</strong> Color-coded method, status family, and latency table paired with <strong>Overview</strong> (LLM Summary card with expandable system prompt &amp; turns + 78-field Sift baseline grid), searchable <strong>Headers</strong>, Xcode-calibrated <strong>JSON</strong> syntax highlighting with line numbers &amp; search, and <strong>Trust</strong> diagnostics.</li>
+          <li><strong>Compare &amp; Audit/Export:</strong> Session A vs. B deltas, <strong>Request Turn Diff</strong>, SQLCipher session renaming &amp; deletion (right-click in sidebar), and integrated two-step <strong>Preview Sanitized → Save Export…</strong>.</li>
+          <li><strong>Dual-Mode Colored Console Drawer (<code>⌘J</code>):</strong> Resizable bottom drawer switching between <strong>Scoped Terminal</strong> (live 16/256/24-bit ANSI-colored PTY with search) and <strong>Live Traffic Log</strong> (clickable color-coded stream with category filter pills).</li>
         </ul>
-        <p>Click the <strong>Connection monitor</strong> toolbar button (or menu bar item) for the optional Network Extension included in the notarized app bundle (requires installation under <code>/Applications/</code> and explicit approval in System Settings). Selecting a signed app automatically discovers nested helper binaries (such as Chrome and Electron helpers) and observes TCP and UDP/QUIC connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.</p>
+        <p>Select <strong>Connection Monitor</strong> in the sidebar (or menu bar) for the optional Network Extension included in the notarized app bundle (requires installation under <code>/Applications/</code> and explicit approval in System Settings). Selecting a signed app automatically discovers nested helper binaries (such as Chrome and Electron helpers) and observes TCP and UDP/QUIC connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.</p>
       </section>
 
       <section id="developers">

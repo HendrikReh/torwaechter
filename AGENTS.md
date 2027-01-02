@@ -15,7 +15,7 @@ Load only the document matching the task:
 ## Hard Invariants
 
 - **Explicit consent only.** Torwächter binds to IPv4 loopback and never modifies macOS system proxy settings, installs trusted root certificates, bypasses certificate pinning, or disables upstream TLS verification.
-- **Keep secrets ephemeral.** Session signing keys remain in memory only; never write private keys or raw unredacted captures to disk or Git. Keep private local reports under `local-reports/` (Git-ignored).
+- **Keep secrets ephemeral.** Session signing keys remain in memory only; never write private keys or raw unredacted captures to disk or Git. Keep private local reports under `local-reports/` (Git-ignored). Saved App Profiles live under `~/Library/Application Support/Torwaechter/profiles.json` (`0600`, starts empty with no hardcoded app fixation).
 - **Preserve primary failure evidence.** Never replay encrypted operations or suppress/reclassify primary TLS or TCP reset errors.
 - **Primary release target:** Apple Silicon macOS (15+). Set `MACOSX_DEPLOYMENT_TARGET=15.0` and `CARGO_TARGET_DIR="$PWD/target"` when invoking Cargo directly. Use plain Git for branches, merges, and pushes.
 

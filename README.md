@@ -2,23 +2,23 @@
 
 Local, consent-based HTTP and HTTPS privacy auditing for applications you control on macOS 15+. The Rust CLI binds strictly to IPv4 loopback (`127.0.0.1`). It never sets a system proxy or installs a trusted certificate.
 
-**Links:** [Website](https://hendrikreh.github.io/torwaechter/) · [Download v0.2.0 (macOS Apple Silicon)](https://github.com/HendrikReh/torwaechter/releases/latest) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
+**Links:** [Website](https://hendrikreh.github.io/torwaechter/) · [Download v0.3.0 (macOS Apple Silicon)](https://github.com/HendrikReh/torwaechter/releases/latest) · [User guide](docs/user-guide.md) · [Developer guide](docs/developer-guide.md) · [Testing guide](docs/testing-guide.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/views/visualize-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="site/assets/views/visualize-light.png">
-    <img src="site/assets/views/visualize-light.png" alt="Torwächter Visualize dashboard showing directional host flow, bidirectional timeline, live in-flight bytes, and direct-socket bypass alerts." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/views/workspace-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="site/assets/views/workspace-light.png">
+    <img src="site/assets/views/workspace-light.png" alt="Torwächter Pro workspace showing persisted App Profiles, color-coded Traffic table, dual-mode ANSI Console Drawer, and 4-tab syntax-highlighted Detail Inspector." width="100%">
   </picture>
 </p>
 
 ## Install on macOS (Apple Silicon)
 
-Download the signed and notarized `Torwaechter-v0.2.0-macos-arm64.zip` from the [latest release](https://github.com/HendrikReh/torwaechter/releases/latest), verify its checksum and Apple notarization, unpack the archive, and move `Torwaechter.app` into `/Applications/`:
+Download the signed and notarized `Torwaechter-v0.3.0-macos-arm64.zip` from the [latest release](https://github.com/HendrikReh/torwaechter/releases/latest), verify its checksum and Apple notarization, unpack the archive, and move `Torwaechter.app` into `/Applications/`:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-ditto -x -k Torwaechter-v0.2.0-macos-arm64.zip /tmp/torwaechter-unpack
+ditto -x -k Torwaechter-v0.3.0-macos-arm64.zip /tmp/torwaechter-unpack
 codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
 spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
 ```
@@ -47,7 +47,9 @@ For failed client TLS negotiations, `list` includes a bounded `tls_failure` cate
 target/debug/torwaechter --db "$HOME/torwaechter.db" list --filter 'method == GET and host endswith "example.test"'
 target/debug/torwaechter --db "$HOME/torwaechter.db" list --session SESSION_ID
 target/debug/torwaechter --db "$HOME/torwaechter.db" stats --session SESSION_ID --bucket-ms 5000
-target/debug/torwaechter --db "$HOME/torwaechter.db" sockets --app "Claude Code"
+target/debug/torwaechter --db "$HOME/torwaechter.db" sockets --app "MyApp"
+target/debug/torwaechter --db "$HOME/torwaechter.db" sessions
+target/debug/torwaechter --db "$HOME/torwaechter.db" rename SESSION_ID "Baseline Run"
 target/debug/torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 ```
 
@@ -95,15 +97,15 @@ Licensed under Apache-2.0.
 
 ## Native inspector
 
-Open `/Applications/Torwaechter.app` (or run `swift run Torwaechter` from a source checkout after building the CLI). The main window guides the full local auditing flow with contextual `?` help popovers, tooltips, and a toolbar Light/Dark theme toggle:
+Open `/Applications/Torwaechter.app` (or run `swift run Torwaechter` from a source checkout after building the CLI). Torwächter launches cleanly into a neutral, general-purpose single-window macOS Pro workspace with calibrated Light & Dark themes and nothing pre-selected until you choose a saved App Profile or set up a new app:
 
-* **Record Setup (⌘R):** Presets for **Claude for Mac** (default, using `--leaf-out` and `--tunnel-without-user-agent`), **Claude Code (CLI)** (using `--ca-out`), and **Custom / Pick App…**, with inline profile explanations, collapsible advanced HTTPS options, one-click **Copy Launch Command**, and **Start & Launch in Console**.
-* **Visualize:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel), mirrored bidirectional timeline with clickable finding and error markers, live in-flight byte counters (`--live-progress`), a 24-hour session certificate expiry warning banner, and a privilege-free `libproc` **Bypass alert** (`torwaechter sockets`) highlighting direct HTTPS (443) and DNS (53) connections outside the proxy.
-* **Exchanges & Detail Inspector:** Filterable table of up to 250 recent matching exchanges paired with a 3-tab inspector (**What Left** with a collapsible 78-field Sift fingerprinting baseline grid, **Connection & Trust** with highlighted TLS/tunnel failure evidence, and **Raw JSON**). **Freeze feed** pauses display updates while recording continues.
-* **Compare & Reports:** Side-by-side session delta cards, clickable newly contacted host filters, host delta chart, route-grouped field stability badges, and a two-step **Preview Sanitized → Save Export…** workflow.
-* **Scoped Terminal & About:** Built-in PTY-backed **Terminal** tab and resizable split drawer for launching scoped commands in-app (or handing off to `Terminal.app`), plus an **About Torwächter** dialog with version, hardware/CLI diagnostics, and one-click **Copy details**.
+* **Persisted App Profiles & Universal Setup Wizard:** Click **Set Up New App…** (or the **Setup Wizard** toolbar button) to configure any **macOS Application (`.app`)**, **CLI Tool or Command**, or **Generic Local Proxy** — or start from optional **Starter Templates** (**Claude Code CLI — Complete Privacy Audit**, **Claude Code CLI — Quick API**, **Claude for Mac**). Read-only preflight auto-detects Electron/Chromium bundles and running state, checks loopback port availability and installed terminals (`iTerm2` / `Terminal.app`), defaults custom apps to **Safe Discovery Mode** (zero certs needed), and saves reusable profiles to `~/Library/Application Support/Torwaechter/profiles.json` (`0600`). Saved profiles live in the sidebar **Profiles** section (safe click to review/edit, inline `▶` for 1-click recording, right-click to duplicate/delete) and in the Menu Bar **Record Profile** submenu.
+* **Unified Sidebar Workspace:** Switch between **Overview** (Swift Charts directional host flow, bidirectional timeline, live in-flight bytes, and privilege-free `libproc` bypass alerts), **Traffic** (color-coded method, status family, and latency table with right-click **Add Host to Profile**), **Compare** (Session A vs B deltas plus **Request Turn Diff**), **Audit & Export** (two-step **Preview Sanitized → Save Export…**), and **Connection Monitor** (integrated Network Extension panel) — all in one window.
+* **4-Tab Syntax-Highlighted Detail Inspector:** Inspect any exchange across **Overview** (LLM Summary card with model, token pills, and expandable System Prompt / Conversation Turns preview, privacy inferences, 78-field Sift baseline grid, and grouped fields), **Headers** (searchable Request/Response/Query tables with `[redacted]`/`[withheld]` pills and copy), **JSON** (Xcode-calibrated Light/Dark JSON & SSE syntax highlighting with line numbers and search), and **Trust** (process attribution, verbatim TLS/tunnel failure evidence, and directional byte bar).
+* **Dual-Mode Colored Console Drawer (`⌘J`):** Resizable bottom drawer combining **Scoped Terminal** (live 16/256/24-bit ANSI-colored PTY with search & plain copy) and **Live Traffic Log** (`tail -f`-style clickable color-coded stream with `All | Findings | Errors | API | Telemetry` filter pills), plus `iTerm2` and `Terminal.app` launch handoff.
+* **SQLCipher Session Management & About:** Right-click any session in the sidebar to **Rename Session…** (stored in encrypted SQLCipher `session_meta` alongside the immutable session ID) or **Delete Session…** (with confirmation alert and active-recording protection). Open **About Torwächter** for version, hardware/CLI diagnostics, and one-click problem report copy.
 
-Sessions are stored under `~/Library/Application Support/Torwaechter`. Saved filter strings are kept in user preferences, so avoid putting sensitive values there. Run `swift test` to exercise the Swift data model and offscreen UI snapshots.
+Sessions and saved profiles are stored under `~/Library/Application Support/Torwaechter`. Saved filter strings are kept in user preferences, so avoid putting sensitive values there. Run `swift test` to exercise the Swift data model and offscreen Light/Dark UI snapshots.
 
 ## Optional network extension
 
@@ -129,7 +131,7 @@ For portable full-fidelity local records, use `--format archive` with a separate
 
 ## Local release checks
 
-The primary target is the Apple Silicon development Mac. Use `scripts/verify-local.sh` for the release suite. The workflow on GitHub runs on pull requests, pushes to master and manual dispatch. Use `scripts/package-local.sh` to build an ad hoc signed app and ZIP in a fresh directory under `target/dist`. The app uses its bundled CLI. No installer or admin rights are needed for explicit proxy mode. The local package omits the Network Extension.
+The primary target is the Apple Silicon development Mac. Use `scripts/verify-local.sh` for the release suite. The workflow on GitHub runs on pull requests, pushes to master and manual dispatch. Use `scripts/package-local.sh` to build an app bundle and ZIP in a fresh directory under `target/dist` — when `~/.config/torwaechter/release.env` is configured it automatically embeds the Network Extension, signs with Developer ID, and notarizes (use `WITH_EXTENSION=0` for an ad-hoc build without extension, or `SKIP_NOTARY=1` to skip notarization). The app uses its bundled CLI and needs no installer or admin rights for explicit proxy mode.
 
 Run `python3 scripts/bench.py target/release/torwaechter` for loopback measurements. Run `cargo test --release --locked million_records -- --ignored --nocapture` for the larger temporary search dataset. Set MACOSX_DEPLOYMENT_TARGET to 15.0 and CARGO_TARGET_DIR to the checkout's target directory when invoking Cargo directly.
 

@@ -2,6 +2,22 @@
 
 All notable changes to Torwächter are documented in this file.
 
+## [0.3.0] - 2027-01-02
+
+Reimagined native macOS Pro workspace, ANSI & JSON syntax highlighting, persisted App Profiles, universal 5-step App Setup Wizard, and SQLCipher session management.
+
+### Added
+- **Unified Single-Window Pro macOS Workspace:** Consolidated **Overview**, **Traffic**, **Compare**, **Audit & Export**, and **Connection Monitor** into a single sidebar-driven window with calibrated Light & Dark Pro Instrument palettes (`Theme.swift`), tabular monospaced metrics, uncluttered top toolbar (crimson live `MM:SS` recording status pill, **Setup Wizard**, **Freeze/Resume**, `⌘J` Console Drawer, Inspector toggle, Pop-Out Inspector, Light/Dark theme toggle), and upgraded **Menu Bar Extra** with a **Record Profile** submenu.
+- **Neutral Launch & Persisted App Profiles (`profiles.json`):** Torwächter now launches completely neutral with zero app fixation (`Idle · Nothing is being recorded yet`). Saved App Profiles persist under `~/Library/Application Support/Torwaechter/profiles.json` (`0600` permissions) and appear in the sidebar **Profiles** section with safe row click (opens **Record / Edit Profile**), explicit inline `▶` 1-click recording, and right-click **Start / Edit / Duplicate / Delete**.
+- **Universal 5-Step App Setup Wizard:** Guides monitoring for any **macOS Application (`.app`)**, **CLI Tool or Command**, or **Generic Local Proxy** — plus optional **Starter Templates** (**Claude Code CLI — Complete Privacy Audit**, **Claude Code CLI — Quick API**, **Claude for Mac**). Performs read-only runtime preflight (auto-detecting Electron/Chromium `.app` bundles and non-invasive running state, CLI binary paths, loopback port availability, `iTerm2` & `Terminal.app`, and Network Extension status), defaults custom apps to **Safe Discovery Mode** (zero certs required), saves reusable profiles, and confirms live traffic on launch.
+- **Opt-In Host Inspection Discovery:** Right-click any discovered host in **Overview** or **Traffic** to **Add Host to Profile** for explicit HTTPS inspection on subsequent runs.
+- **ANSI & JSON Syntax Highlighting Engine (`SyntaxHighlighter.swift`):** Full ANSI SGR parser (16/256/24-bit RGB, bold/dim/italic/underline, semantic URL/proxy/log-level highlighting) and Xcode-calibrated Light & Dark JSON/SSE syntax highlighter with 1-based line numbers, in-payload search highlighting, and styled `[redacted]` / `[withheld]` sentinel pills.
+- **Dual-Mode Colored Console Drawer (`⌘J`):** Resizable bottom drawer combining **Scoped Terminal** (live ANSI-colored PTY with search & plain copy) and **Live Traffic Log** (`tail -f`-style clickable color-coded stream synced to active scope with `All | Findings | Errors | API | Telemetry` filter pills).
+- **4-Tab Syntax-Highlighted Detail Inspector:** Upgraded right inspector with **Overview** (upgraded LLM Summary card with model/tokens/tools + expandable System Prompt & Conversation Turns/Tool Calls preview, privacy inferences, 78-field Sift baseline grid, grouped fields), **Headers** (searchable Request/Response/Query tables with copy & sentinel pills), **JSON** (Request/Response/Full Record syntax-highlighted viewer), and **Trust** (process attribution, verbatim TLS/tunnel failure evidence, directional byte bar).
+- **SQLCipher Session Rename & Delete:** Added encrypted `session_meta` labels (`torwaechter sessions`, `torwaechter rename <session> <label>`) and macOS sidebar/scope-chip/menu **Rename Session…**, **Clear Label**, and **Delete Session…** (with confirmation alert and active-recording protection). Friendly labels display across the sidebar, Compare pickers, and Audit & Export pickers.
+- **Opt-In Redaction, Zero-Cert Reverse Proxy & Request Turn Diff:** Default local recording stores unredacted structured payloads in encrypted SQLCipher (`--redaction` opts into redaction; public exports remain sanitized by default), `--reverse-upstream` enables zero-cert `ANTHROPIC_BASE_URL` inspection, **Compare** adds **Request Turn Diff** mode, and `iTerm2` is supported alongside `Terminal.app` and the in-app Console.
+- **Automatic Local Extension Packaging:** `scripts/package-local.sh` now auto-loads `~/.config/torwaechter/release.env` and embeds the Network Extension (+ notarizes) when configured, with `WITH_EXTENSION=0` and `SKIP_NOTARY=1` opt-outs.
+
 ## [0.2.0] - 2027-01-02
 
 First signed and notarized Apple Silicon macOS release (`Torwächter.app` with bundled CLI and optional Network Extension).

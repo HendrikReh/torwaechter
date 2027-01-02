@@ -18,11 +18,11 @@ Torwächter binds strictly to IPv4 loopback (`127.0.0.1`). It never changes macO
 
 Prebuilt, Developer ID–signed and Apple-notarized builds for Apple Silicon macOS 15+ are published on [GitHub Releases](https://github.com/HendrikReh/torwaechter/releases/latest):
 
-1. Download `Torwaechter-v0.2.0-macos-arm64.zip` and `SHA256SUMS`.
+1. Download `Torwaechter-v0.3.0-macos-arm64.zip` and `SHA256SUMS`.
 2. Verify the download and signature before opening:
    ```sh
    shasum -a 256 -c SHA256SUMS --ignore-missing
-   ditto -x -k Torwaechter-v0.2.0-macos-arm64.zip /tmp/torwaechter-unpack
+   ditto -x -k Torwaechter-v0.3.0-macos-arm64.zip /tmp/torwaechter-unpack
    codesign --verify --deep --strict /tmp/torwaechter-unpack/Torwaechter.app
    spctl --assess --type execute -vv /tmp/torwaechter-unpack/Torwaechter.app
    ```
@@ -248,9 +248,19 @@ torwaechter --db "$HOME/torwaechter.db" plugin analyzer.wasm --session SESSION_I
 
 Runs a sandboxed Wasm module exporting `analyze(status: i32, req_bytes: i64, resp_bytes: i64, param_count: i32) -> i32` across up to 10,000 recent records with no host imports, a 4 MiB memory cap, and execution fuel limits.
 
-### Deleting Sessions
+### Listing, Renaming, and Deleting Sessions
 
 ```sh
+# List all recorded sessions with optional friendly labels and record counts
+torwaechter --db "$HOME/torwaechter.db" sessions
+
+# Attach a friendly display label (stored in encrypted SQLCipher session_meta)
+torwaechter --db "$HOME/torwaechter.db" rename SESSION_ID "Claude Code — Cold Start"
+
+# Clear a label back to the raw immutable session ID
+torwaechter --db "$HOME/torwaechter.db" rename SESSION_ID ""
+
+# Permanently erase a session and its label
 torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 ```
 
@@ -258,18 +268,27 @@ torwaechter --db "$HOME/torwaechter.db" delete SESSION_ID
 
 ## Encryption, Storage, and Retention
 
-- Databases are encrypted with **SQLCipher**. Keys are generated randomly per absolute database path and stored in macOS Keychain. Keep the database path stable, or set `TORWAECHTER_PASSPHRASE` in the environment for isolated automation without Keychain entries.
+- Databases are encrypted with **SQLCipher** (including `session_meta` display labels). Keys are generated randomly per absolute database path and stored in macOS Keychain. Keep the database path stable, or set `TORWAECHTER_PASSPHRASE` in the environment for isolated automation without Keychain entries.
 - Large structured bodies (>16 KiB) are encrypted separately with AES-GCM under an independent per-database key stored inside SQLCipher.
-- Automatic retention pruning defaults to **30 days** (`--days`) or **10,000 MB** (`--quota-mb`) of serialized records, evaluated on startup, every 128 records, and shutdown.
+- Automatic retention pruning defaults to **30 days** (`--days`) or **10,000 MB** (`--quota-mb`) of serialized records, evaluated on startup, every 128 records, and shutdown (also pruning orphaned `session_meta` rows).
+- Saved App Profiles are stored locally in `~/Library/Application Support/Torwaechter/profiles.json` (`0600` permissions). Fresh installs start empty with zero pre-selected apps.
 
 ---
 
-## Native SwiftUI Inspector & Optional Network Extension
+## Native SwiftUI Inspector, App Profiles & Optional Network Extension
 
-- **Inspector (`/Applications/Torwaechter.app` or `swift run Torwaechter`):** Launches the bundled Rust CLI as a child process with `--live-progress`, groups observed local traffic by app in the sidebar (**Apps**, **Sessions**, and **Saved filters** with right-click deletion), includes 16 interactive `?` help popovers and tooltips across controls, and provides four coordinated modes in the main window:
-  - **Visualize:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, clickable category badges and host rows), mirrored bidirectional timeline with clickable finding and error markers, live in-flight stream pill, 24-hour session certificate expiry warning banner, and a privilege-free `libproc` **Bypass alert** banner (`torwaechter sockets`).
-  - **Exchanges:** Filterable table of up to 250 recent matching exchanges (with HTTP method badges, **Freeze feed / Resume feed**, and preset filter menu) paired with a 3-tab detail inspector (**What Left** with a collapsible 78-field Sift fingerprinting baseline grid, **Connection & Trust** with highlighted TLS/tunnel failure evidence, and **Raw JSON**).
-  - **Compare:** Side-by-side session delta cards, `A ↔ B` swap control, clickable newly contacted host filter pills, Swift Charts host delta graph, and independently expandable route cards with field-stability badges (`stable`, `changed`, `added`, `removed`, `withheld`).
-  - **Terminal (Scoped Console) & Drawer:** Built-in PTY-backed console tab plus a resizable split bottom drawer to run scoped commands inside Torwächter or open them in `Terminal.app`.
-  - **Record Setup (⌘R), Reports & About:** Record sheet presets defaulting to **Claude for Mac** (`--leaf-out` + `--tunnel-without-user-agent`), **Claude Code (CLI)** (`--ca-out`), and **Custom / Pick App…** with inline profile explanations and collapsible advanced HTTPS options; a two-step **Reports & Export** window (**1. Preview Sanitized → 2. Save Export…**); toolbar Light/Dark theme toggle; and an **About Torwächter** dialog (`Torwächter → About Torwächter` or clicking the sidebar version) with one-click **Copy details** for problem reports. Stores sessions under `~/Library/Application Support/Torwaechter`.
-- **Optional Connection Monitor:** Click the **Connection monitor** toolbar button (or open it from the menu bar). Requires a signed, provisioned build with Apple Network Extension entitlements (`WITH_EXTENSION=1`, included in notarized releases) installed under `/Applications/` and explicitly approved by the user in System Settings. Choosing an `.app` bundle automatically discovers and verifies nested helper binaries (such as Chrome and Electron helpers) alongside the main app, and observes TCP and UDP/QUIC (`NEAppProxyUDPFlowHandling`) connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.
+- **Neutral Launch & Persisted App Profiles (`/Applications/Torwaechter.app` or `swift run Torwaechter`):** Launches cleanly in an idle, non-app-fixated state (`Idle · Nothing is being recorded yet`). Use **Set Up New App…** (or the **Setup Wizard** toolbar button) to walk through the 5-step **App Monitoring Setup** wizard:
+  1. **Target:** Choose **macOS Application (`.app`)**, **CLI Tool or Command**, or **Generic Local Proxy** — or pick an optional **Starter Template** (**Claude Code CLI — Complete Privacy Audit**, **Claude Code CLI — Quick API**, or **Claude for Mac (Electron)**).
+  2. **Preflight:** Read-only checks verify the binary/bundle, auto-detect Electron/Chromium apps & non-invasive running state, check loopback port availability (with one-click next-free-port), and detect `iTerm2`, `Terminal.app`, and the optional Network Extension.
+  3. **Capture Policy:** Custom targets default to **Safe Discovery Mode** (empty inspected hosts = encrypted tunnels + plain HTTP, zero TLS certificates needed). You can add specific hosts upfront or right-click any discovered host in **Overview** / **Traffic** → **Add Host to Profile** later.
+  4. **Consent & Save Profile:** Review loopback/ephemeral-cert boundaries and save a reusable **App Profile** into `profiles.json`.
+  5. **Launch & Live Check:** Start the local loopback proxy, launch in **iTerm2**, **Torwächter Console**, **Terminal.app**, or **Copy Command**, and watch live *"Waiting for first request… → Receiving traffic!"* confirmation.
+- **Sidebar Profiles & Unified Workspace:**
+  - **Profiles:** Saved App Profiles appear in the left sidebar (safe click opens **Record / Edit Profile**, inline `▶` starts recording in 1 click, right-click offers **Start / Edit / Duplicate / Delete**) and in the Menu Bar **Record Profile** submenu.
+  - **Overview:** Native Swift Charts directional host flow (Incoming vs. Outgoing, Inspected vs. Opaque Tunnel, right-click **Add Host to Profile**), mirrored bidirectional timeline with clickable finding/error markers, live in-flight pill, 24-hour cert expiry warning, and privilege-free `libproc` **Bypass alert**.
+  - **Traffic & 4-Tab Syntax-Highlighted Detail Inspector:** Color-coded method, status family, and latency table paired with **Overview** (LLM Summary card with model/tokens/tools + expandable System Prompt & Conversation Turns preview, privacy inferences, 78-field Sift baseline grid, grouped fields), **Headers** (searchable Request/Response/Query tables with `[redacted]`/`[withheld]` pills and copy), **JSON** (Light/Dark JSON & SSE syntax highlighting with line numbers and search), and **Trust** (process attribution, verbatim TLS/tunnel failure evidence, directional byte bar).
+  - **Compare:** Side-by-side **Sessions (A vs B)** delta cards, host delta chart, and field-stability badges plus **Request Turn Diff** for inspecting prompt/tool growth between consecutive API turns.
+  - **Audit & Export:** Integrated directly in the sidebar with two-step **1. Preview Sanitized → 2. Save Export…** and opt-in `--unredacted` export.
+  - **Dual-Mode Colored Console Drawer (`⌘J`):** Resizable bottom drawer switching between **Scoped Terminal** (live 16/256/24-bit ANSI-colored PTY with search & plain copy) and **Live Traffic Log** (`tail -f`-style clickable color-coded stream with `All | Findings | Errors | API | Telemetry` filter pills).
+  - **Session Management:** Right-click any session in the sidebar (or scope chip / `⋯` menu) to **Rename Session…** (persisted in SQLCipher), **Clear Label**, or **Delete Session…** (confirmation alert; blocked while actively recording).
+- **Optional Connection Monitor:** Integrated directly in the sidebar (and menu bar). Requires a signed, provisioned build with Apple Network Extension entitlements (included in notarized releases and auto-enabled by `scripts/package-local.sh` when `~/.config/torwaechter/release.env` is present) installed under `/Applications/` and explicitly approved in System Settings. Choosing an `.app` bundle automatically discovers and verifies nested helper binaries (such as Chrome and Electron helpers) and observes TCP and UDP/QUIC (`NEAppProxyUDPFlowHandling`) connection starts (matching signing ID, build hash, and UID) without redirecting traffic into the proxy or inspecting payloads.

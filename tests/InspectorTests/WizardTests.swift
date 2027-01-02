@@ -522,9 +522,7 @@ import Testing
             model.applyAppProfile(cursor)
 
             let view = RecordSetupSheet(model: model, isPresented: .constant(true))
-            let savePath: String? = (modeName == "dark")
-                ? screenshotDir.map { "\($0)/record-edit-profile-dark.png" }
-                : nil
+            let savePath = screenshotDir.map { "\($0)/record-edit-profile-\(modeName).png" }
             let size = try renderOffscreen(
                 view: view,
                 appearanceName: appearanceName,
@@ -534,6 +532,65 @@ import Testing
             )
             #expect(size.width >= 620)
             #expect(size.height >= 540)
+        }
+    }
+
+    // Optional Claude Code for Mac 5-step walkthrough frames (only when screenshotDir is explicitly set)
+    if let screenshotDir {
+        let store = AppProfileStore(fileURL: tempDir.appending(path: "profiles-claude-walkthrough.json"))
+        let claudeInspection = TargetInspectionResult(
+            runtimeKind: .cli,
+            exists: true,
+            resolvedPath: "/Users/developer/.local/bin/claude",
+            bundleIdentifier: nil,
+            displayName: "claude",
+            isCurrentlyRunning: false,
+            suggestedElectronProxyFlag: false,
+            suggestedCertMode: .ca,
+            summaryNote: "Found CLI executable at /Users/developer/.local/bin/claude. Ready for scoped HTTP_PROXY/HTTPS_PROXY launch."
+        )
+        let claudeModel = Recorder(profileStore: store)
+        claudeModel.appearance = .dark
+        let claudeConfig = WizardConfiguration(
+            targetSelection: .starterTemplate(.claudeCodeAudit),
+            capturePreset: .privacyAudit,
+            profileName: "Claude Code CLI"
+        )
+        claudeConfig.applyConfiguration(to: claudeModel)
+
+        let steps: [(WizardStep, String, Bool)] = [
+            (.target, "claude-step1-dark.png", false),
+            (.preflight, "claude-step2-dark.png", false),
+            (.capture, "claude-step3-dark.png", false),
+            (.consent, "claude-step4-dark.png", false),
+            (.launch, "claude-step5-dark.png", true)
+        ]
+        for (step, filename, isLive) in steps {
+            claudeModel.rootURL = URL(fileURLWithPath: "/Users/developer/Library/Application Support/Torwaechter/session-24h.pem")
+            if isLive {
+                claudeModel.running = true
+                claudeModel.message = "Inspecting 6 hosts · 24h session cert ready"
+                claudeModel.rows = sampleRows
+            }
+            let view = AppSetupWizardSheet(
+                model: claudeModel,
+                isPresented: .constant(true),
+                initialStep: step,
+                initialTargetSelection: .starterTemplate(.claudeCodeAudit),
+                initialCapturePreset: .privacyAudit,
+                initialProfileName: "Claude Code CLI",
+                initialPreflightReport: samplePreflight,
+                initialTargetInspection: claudeInspection,
+                initialBaselineRowCount: 0,
+                autoStartOnStep5: false
+            )
+            _ = try renderOffscreen(
+                view: view,
+                appearanceName: .darkAqua,
+                width: 760,
+                height: 620,
+                saveTo: "\(screenshotDir)/\(filename)"
+            )
         }
     }
 }
