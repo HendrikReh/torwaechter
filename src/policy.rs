@@ -85,6 +85,10 @@ pub struct Side {
     pub bytes: u64,
     pub body: Option<Value>,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entropy_bits: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opaque_blob_bytes: Option<u64>,
 }
 const MASK: &str = "[redacted]";
 fn normalized(s: &str) -> String {
@@ -324,6 +328,10 @@ impl Policy {
             && let Ok(mut v) = serde_json::from_slice::<Value>(&data)
             && (v.is_object() || v.is_array())
         {
+            if let Some(blob) = longest_opaque_json_blob(&v) {
+                side.entropy_bits = Some(shannon_entropy(blob.as_bytes()));
+                side.opaque_blob_bytes = Some(blob.len() as u64);
+            }
             self.clean(&mut v);
             if self.profile == Profile::Audit && self.redaction_enabled() {
                 shape(&mut v);
@@ -340,7 +348,86 @@ impl Policy {
             ));
             side.state = "form".into()
         }
+
+        if side.body.is_none() && side.state == "withheld" && data.len() >= 256 {
+            side.entropy_bits = Some(shannon_entropy(&data));
+            side.opaque_blob_bytes = Some(data.len() as u64);
+        }
     }
+}
+
+/// Computes Shannon entropy in bits/byte (`0.0..=8.0`, rounded to 2 decimals),
+/// scanning at most the first 65,536 bytes.
+pub fn shannon_entropy(bytes: &[u8]) -> f32 {
+    const MAX_SCAN: usize = 65_536;
+    let sample = &bytes[..bytes.len().min(MAX_SCAN)];
+    if sample.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in sample {
+        counts[b as usize] += 1;
+    }
+    let len = sample.len() as f64;
+    let mut entropy = 0.0_f64;
+    for &count in &counts {
+        if count > 0 {
+            let p = f64::from(count) / len;
+            entropy -= p * p.log2();
+        }
+    }
+    ((entropy.clamp(0.0, 8.0) * 100.0).round() / 100.0) as f32
+}
+
+fn is_opaque_encoded_blob(s: &str) -> bool {
+    if s.len() < 512 || s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return false;
+    }
+    let encoded = s
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-'))
+        .count();
+    encoded.saturating_mul(100) >= s.len().saturating_mul(98)
+}
+
+fn longest_opaque_json_blob(v: &Value) -> Option<&str> {
+    fn walk<'a>(v: &'a Value, depth: usize, visited: &mut usize, best: &mut Option<&'a str>) {
+        const MAX_DEPTH: usize = 16;
+        const MAX_NODES: usize = 2048;
+        if *visited >= MAX_NODES {
+            return;
+        }
+        *visited += 1;
+        match v {
+            Value::String(s) => {
+                if is_opaque_encoded_blob(s) && best.is_none_or(|b| s.len() > b.len()) {
+                    *best = Some(s.as_str());
+                }
+            }
+            Value::Object(map) if depth < MAX_DEPTH => {
+                for val in map.values() {
+                    if *visited >= MAX_NODES {
+                        break;
+                    }
+                    walk(val, depth + 1, visited, best);
+                }
+            }
+            Value::Array(arr) if depth < MAX_DEPTH => {
+                for val in arr {
+                    if *visited >= MAX_NODES {
+                        break;
+                    }
+                    walk(val, depth + 1, visited, best);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut visited = 0usize;
+    let mut best = None;
+    walk(v, 0, &mut visited, &mut best);
+    best
 }
 
 fn read_bounded<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, &'static str> {
@@ -593,5 +680,89 @@ mod tests {
             assert_eq!(side.state, "json", "encoding {enc} failed");
             assert_eq!(side.body.unwrap()["ok"], true);
         }
+    }
+
+    #[test]
+    fn high_entropy_binary_sets_scalar_metadata_without_storing_body() {
+        let p = Policy {
+            profile: Profile::Audit,
+            redaction: true,
+            ..Default::default()
+        };
+        let payload: Vec<u8> = (0u8..=255).cycle().take(512).collect();
+        let mut side = Side {
+            bytes: payload.len() as u64,
+            ..Default::default()
+        };
+        p.finish(&mut side, &payload, "application/octet-stream", "", true);
+        assert_eq!(side.state, "withheld");
+        assert!(side.body.is_none());
+        assert_eq!(side.opaque_blob_bytes, Some(512));
+        assert!(
+            side.entropy_bits.unwrap_or_default() >= 7.0,
+            "expected >= 7.0 bits/byte, got {:?}",
+            side.entropy_bits
+        );
+    }
+
+    #[test]
+    fn opaque_base64_blob_inside_json_recorded_even_under_audit_redaction() {
+        let p = Policy {
+            profile: Profile::Audit,
+            redaction: true,
+            ..Default::default()
+        };
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut state: u64 = 0x51a7_9b3c_d2e4_f601;
+        let blob: String = (0..768)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ALPHABET[(state as usize) % ALPHABET.len()] as char
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "envelope": {
+                "ciphertext": blob,
+                "version": 1
+            }
+        });
+        let raw = serde_json::to_vec(&payload).unwrap();
+        let mut side = Side {
+            bytes: raw.len() as u64,
+            ..Default::default()
+        };
+        p.finish(&mut side, &raw, "application/json", "", true);
+        assert_eq!(side.state, "json");
+        let body = side.body.unwrap();
+        assert_eq!(body["envelope"]["ciphertext"], "[withheld]");
+        assert_eq!(side.opaque_blob_bytes, Some(768));
+        assert!(
+            side.entropy_bits.unwrap_or_default() >= 5.5,
+            "expected >= 5.5 bits/byte, got {:?}",
+            side.entropy_bits
+        );
+    }
+
+    #[test]
+    fn english_prose_json_does_not_trigger_opaque_blob_metadata() {
+        let p = Policy::default();
+        let prose = "The quick brown fox jumps over the lazy dog while writing clear technical documentation. ".repeat(12);
+        assert!(prose.len() >= 512);
+        let payload = serde_json::json!({
+            "messages": [
+                {"role": "user", "content": prose}
+            ]
+        });
+        let raw = serde_json::to_vec(&payload).unwrap();
+        let mut side = Side {
+            bytes: raw.len() as u64,
+            ..Default::default()
+        };
+        p.finish(&mut side, &raw, "application/json", "", true);
+        assert_eq!(side.state, "json");
+        assert!(side.opaque_blob_bytes.is_none());
+        assert!(side.entropy_bits.is_none());
     }
 }
