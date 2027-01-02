@@ -6,6 +6,12 @@ import Testing
 
 // MARK: - Offscreen AppKit Helper (True Light & Dark Appearances)
 
+private final class UnconstrainedOffscreenWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
 @MainActor private func renderWorkspaceOffscreen<V: View>(
     _ view: V,
     size: CGSize,
@@ -20,7 +26,7 @@ import Testing
     host.appearance = appearance
     host.frame = NSRect(origin: .zero, size: size)
 
-    let window = NSWindow(
+    let window = UnconstrainedOffscreenWindow(
         contentRect: NSRect(origin: .zero, size: size),
         styleMask: [.titled, .closable, .resizable],
         backing: .buffered,
