@@ -5,12 +5,68 @@ import Security
 @preconcurrency import NetworkExtension
 @preconcurrency import SystemExtensions
 
+enum ExtensionActionFeedback: Sendable, Equatable {
+    case idle
+    case working(String)
+    case success(String)
+    case warning(String)
+    case failure(String)
+}
+
+enum InstalledExtensionState: Sendable, Equatable {
+    case unknown
+    case notInstalled
+    case awaitingApproval(version: String)
+    case active(version: String, upToDate: Bool?)
+
+    var badgeText: String {
+        switch self {
+        case .unknown: "Status unknown"
+        case .notInstalled: "Not installed"
+        case .awaitingApproval(let version): "Awaiting approval (\(version))"
+        case .active(let version, let upToDate):
+            if upToDate == true {
+                "Active · \(version) (Up to date)"
+            } else if upToDate == false {
+                "Active · \(version) (Update available)"
+            } else {
+                "Active · \(version)"
+            }
+        }
+    }
+}
+
+private enum PendingExtensionRequest {
+    case activate
+    case deactivate
+    case properties
+}
+
 @MainActor final class Monitor: NSObject, ObservableObject, @preconcurrency OSSystemExtensionRequestDelegate {
     static let identifier = "de.hendrikreh.torwaechter.flow"
     @Published var scopes:[Scope] = []
     @Published var info = "Select each signed app or helper explicitly."
     @Published var isActive = false
+    @Published var installedExtension: InstalledExtensionState = .unknown
+    @Published var extensionFeedback: ExtensionActionFeedback = .idle
+    @Published var extensionRequestInFlight = false
     private var manager: NETransparentProxyManager?
+    private var pendingRequest: PendingExtensionRequest?
+    private var replacedVersionSummary: String?
+
+    var bundledExtensionVersion: String? {
+        let plistURL = Bundle.main.bundleURL
+            .appending(path: "Contents/Library/SystemExtensions/\(Self.identifier).systemextension/Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+        let short = (dict["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let build = (dict["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !short.isEmpty && !build.isEmpty { return "\(short) (\(build))" }
+        if !build.isEmpty { return build }
+        return short.isEmpty ? nil : short
+    }
 
     var coverageSnapshot: FlowSnapshot {
         FlowSnapshot.parse(info)
@@ -105,19 +161,118 @@ import Security
             info = "Selected \(scopes.count) signed binaries (\(ids)). Click Start to apply."
         }
     }
-    func activate(removing: Bool = false) {
-        let request = removing ? OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier:Self.identifier,queue:.main) :
-            OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier:Self.identifier,queue:.main)
+    func checkExtensionStatus() {
+        pendingRequest = .properties
+        extensionRequestInFlight = true
+        let request = OSSystemExtensionRequest.propertiesRequest(
+            forExtensionWithIdentifier: Self.identifier,
+            queue: .main
+        )
         request.delegate = self
         OSSystemExtensionManager.shared.submitRequest(request)
     }
-    func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) { info = "Approve in System Settings." }
-    func request(_ request: OSSystemExtensionRequest, didFailWithError error: any Error) { info=error.localizedDescription }
-    func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
-        info = result == .completed ? "Extension request completed." : "A restart is required."
+
+    func activate(removing: Bool = false) {
+        replacedVersionSummary = nil
+        pendingRequest = removing ? .deactivate : .activate
+        extensionRequestInFlight = true
+        extensionFeedback = .working(
+            removing
+                ? "Submitting deactivation request to macOS…"
+                : "Submitting activation request to macOS…"
+        )
+        let request = removing
+            ? OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: Self.identifier, queue: .main)
+            : OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.identifier, queue: .main)
+        request.delegate = self
+        OSSystemExtensionManager.shared.submitRequest(request)
     }
-    func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension existing: OSSystemExtensionProperties,
-                 withExtension ext: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction { .replace }
+
+    func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
+        let ver = bundledExtensionVersion ?? "bundled"
+        installedExtension = .awaitingApproval(version: ver)
+        extensionFeedback = .warning("Approval required: open System Settings → General → Login Items & Extensions → Network Extensions and allow Torwächter.")
+    }
+
+    func request(_ request: OSSystemExtensionRequest, didFailWithError error: any Error) {
+        let kind = pendingRequest
+        pendingRequest = nil
+        extensionRequestInFlight = false
+        if kind == .properties {
+            extensionFeedback = .warning("Could not query active extension status: \(error.localizedDescription)")
+        } else {
+            let action = kind == .deactivate ? "Deactivation" : "Activation"
+            extensionFeedback = .failure("\(action) failed: \(error.localizedDescription)")
+        }
+    }
+
+    func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
+        let kind = pendingRequest
+        let replaced = replacedVersionSummary
+        pendingRequest = nil
+        replacedVersionSummary = nil
+        extensionRequestInFlight = false
+
+        if kind == .properties {
+            return
+        }
+        if kind == .deactivate {
+            installedExtension = .notInstalled
+            extensionFeedback = result == .completed
+                ? .success("Extension deactivated successfully.")
+                : .warning("Deactivation accepted — a macOS restart is required to finish removal.")
+            checkExtensionStatus()
+            return
+        }
+        if result == .completed {
+            if let replaced {
+                extensionFeedback = .success("Extension updated and active: \(replaced).")
+            } else if let ver = bundledExtensionVersion {
+                extensionFeedback = .success("Extension activated and ready: \(ver).")
+            } else {
+                extensionFeedback = .success("Extension activated and ready.")
+            }
+        } else {
+            extensionFeedback = .warning("Extension request accepted — a macOS restart is required before the new version becomes active.")
+        }
+        checkExtensionStatus()
+    }
+
+    func request(
+        _ request: OSSystemExtensionRequest,
+        foundProperties properties: [OSSystemExtensionProperties]
+    ) {
+        if pendingRequest == .properties {
+            pendingRequest = nil
+            extensionRequestInFlight = false
+        }
+        let bundled = bundledExtensionVersion
+        if let enabled = properties.first(where: { $0.isEnabled && !$0.isUninstalling }) {
+            let activeVer = "\(enabled.bundleShortVersion) (\(enabled.bundleVersion))"
+            let upToDate = bundled.map { $0 == activeVer }
+            installedExtension = .active(version: activeVer, upToDate: upToDate)
+            if case .idle = extensionFeedback, upToDate == false, let bundled {
+                extensionFeedback = .warning("Running \(activeVer); bundled version is \(bundled). Click Activate extension to update.")
+            }
+        } else if let pending = properties.first(where: { $0.isAwaitingUserApproval }) {
+            let ver = "\(pending.bundleShortVersion) (\(pending.bundleVersion))"
+            installedExtension = .awaitingApproval(version: ver)
+        } else {
+            installedExtension = .notInstalled
+        }
+    }
+
+    func request(
+        _ request: OSSystemExtensionRequest,
+        actionForReplacingExtension existing: OSSystemExtensionProperties,
+        withExtension ext: OSSystemExtensionProperties
+    ) -> OSSystemExtensionRequest.ReplacementAction {
+        let from = "\(existing.bundleShortVersion) (\(existing.bundleVersion))"
+        let to = "\(ext.bundleShortVersion) (\(ext.bundleVersion))"
+        replacedVersionSummary = "\(from) → \(to)"
+        extensionFeedback = .working("Replacing extension \(from) → \(to)…")
+        return .replace
+    }
     func configure(remove:Bool) async {
         do {
             let existing = try await NETransparentProxyManager.loadAllFromPreferences().first {
@@ -289,11 +444,30 @@ struct MonitoringView: View {
             VStack(alignment: .leading, spacing: 10) {
                 // Step 1: Install Extension
                 monitorStepCard(number: 1, title: "Install Extension", systemImage: "puzzlepiece.extension") {
-                    HStack(spacing: 8) {
-                        Button("Activate extension") { monitor.activate() }
-                            .help("Install or enable Torwächter's Network Extension (may require approval in System Settings)")
-                        Button("Deactivate") { monitor.activate(removing: true) }
-                            .help("Uninstall Torwächter's Network Extension from macOS")
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button("Activate extension") { monitor.activate() }
+                                .disabled(monitor.extensionRequestInFlight)
+                                .help("Install, enable, or replace Torwächter's Network Extension (may require approval in System Settings)")
+                            Button("Deactivate") { monitor.activate(removing: true) }
+                                .disabled(monitor.extensionRequestInFlight)
+                                .help("Uninstall Torwächter's Network Extension from macOS")
+                            Button("Check status") { monitor.checkExtensionStatus() }
+                                .disabled(monitor.extensionRequestInFlight)
+                                .help("Query macOS for the currently installed and active Network Extension version")
+
+                            Spacer(minLength: 4)
+
+                            extensionStatusPill(monitor.installedExtension)
+                        }
+
+                        if let bundled = monitor.bundledExtensionVersion {
+                            Text("Bundled extension: \(bundled)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        extensionFeedbackBanner(monitor.extensionFeedback)
                     }
                 }
 
@@ -394,7 +568,101 @@ struct MonitoringView: View {
         .task {
             if available {
                 await monitor.syncStatus()
+                monitor.checkExtensionStatus()
             }
+        }
+    }
+
+    @ViewBuilder
+    private func extensionStatusPill(_ state: InstalledExtensionState) -> some View {
+        let tint: Color = switch state {
+        case .active(_, true):
+            TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
+        case .active(_, false), .awaitingApproval:
+            TorwaechterTheme.methodColor("PUT", scheme: colorScheme)
+        case .active(_, nil):
+            TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
+        case .notInstalled, .unknown:
+            .secondary
+        }
+        HStack(spacing: 5) {
+            Circle()
+                .fill(tint)
+                .frame(width: 6, height: 6)
+            Text(state.badgeText)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(TorwaechterTheme.badgeFill(tint, scheme: colorScheme), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(TorwaechterTheme.badgeStroke(tint, scheme: colorScheme), lineWidth: 0.75)
+        )
+    }
+
+    @ViewBuilder
+    private func extensionFeedbackBanner(_ feedback: ExtensionActionFeedback) -> some View {
+        switch feedback {
+        case .idle:
+            EmptyView()
+        case .working(let text):
+            HStack(spacing: 7) {
+                ProgressView().controlSize(.small)
+                Text(text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(TorwaechterTheme.subtleTint(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        case .success(let text):
+            let tint = TorwaechterTheme.statusColor(200, tier: .inspected, scheme: colorScheme)
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(tint)
+                    .font(.caption)
+                Text(text)
+                    .font(.caption)
+                    .textSelection(.enabled)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(TorwaechterTheme.badgeFill(tint, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(TorwaechterTheme.badgeStroke(tint, scheme: colorScheme), lineWidth: 0.75))
+        case .warning(let text):
+            let tint = TorwaechterTheme.methodColor("PUT", scheme: colorScheme)
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(tint)
+                    .font(.caption)
+                Text(text)
+                    .font(.caption)
+                    .textSelection(.enabled)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(TorwaechterTheme.badgeFill(tint, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(TorwaechterTheme.badgeStroke(tint, scheme: colorScheme), lineWidth: 0.75))
+        case .failure(let text):
+            let tint = TorwaechterTheme.methodColor("DELETE", scheme: colorScheme)
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "xmark.octagon.fill")
+                    .foregroundStyle(tint)
+                    .font(.caption)
+                Text(text)
+                    .font(.caption)
+                    .textSelection(.enabled)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(TorwaechterTheme.badgeFill(tint, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(TorwaechterTheme.badgeStroke(tint, scheme: colorScheme), lineWidth: 0.75))
         }
     }
 

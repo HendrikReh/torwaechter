@@ -198,6 +198,12 @@ import Testing
     #expect(monitor.coverageSnapshot.counts.quic == 1)
     #expect(monitor.coverageSnapshot.counts.dns == 1)
     #expect(monitor.coverageSnapshot.counts.tcp == 1)
+
+    monitor.installedExtension = .active(version: "0.4.1 (1.20270102.67556)", upToDate: true)
+    monitor.extensionFeedback = .success("Extension updated and active: 0.1.0 (1.20270101.84973) → 0.4.1 (1.20270102.67556).")
+    #expect(monitor.installedExtension.badgeText == "Active · 0.4.1 (1.20270102.67556) (Up to date)")
+    #expect(InstalledExtensionState.active(version: "0.1.0 (1)", upToDate: false).badgeText.contains("Update available"))
+    #expect(InstalledExtensionState.awaitingApproval(version: "0.4.1").badgeText.contains("Awaiting approval"))
     #expect(monitor.coverageSnapshot.counts.udp == 1)
     #expect(monitor.coverageSnapshot.counts.uninspectable == 1)
     #expect(monitor.coverageSnapshot.counts.overflow == 3)
